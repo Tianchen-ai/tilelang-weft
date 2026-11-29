@@ -1,0 +1,89 @@
+{
+  "version": "1",
+  "facts": {
+    "vector": {
+      "value": 220.0,
+      "unit": "FLOP/ns",
+      "source": {
+        "device": "x86_64-simd-mt",
+        "isa": "x86_64 -march=x86-64-v3",
+        "toolchain": "weft-core clang 23 -O3 -fopenmp",
+        "conditions": "multi-core homogeneous CPU affinity, FP32 FMA microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/vector",
+        "error": "median of 8 runs, rel_iqr < 0.04"
+      }
+    },
+    "read_1_private_bw": {
+      "value": 420.0,
+      "unit": "B/ns",
+      "source": {
+        "device": "x86_64-simd-mt",
+        "isa": "x86_64 -march=x86-64-v3",
+        "toolchain": "weft-core clang 23 -O3 -fopenmp",
+        "conditions": "multi-core L1D aggregate streaming read microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_private_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "read_1_mid_bw": {
+      "value": 240.0,
+      "unit": "B/ns",
+      "source": {
+        "device": "x86_64-simd-mt",
+        "isa": "x86_64 -march=x86-64-v3",
+        "toolchain": "weft-core clang 23 -O3 -fopenmp",
+        "conditions": "multi-core L2 aggregate streaming read microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_mid_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "read_1_dram_bw": {
+      "value": 68.0,
+      "unit": "B/ns",
+      "source": {
+        "device": "x86_64-simd-mt",
+        "isa": "x86_64 -march=x86-64-v3",
+        "toolchain": "weft-core clang 23 -O3 -fopenmp",
+        "conditions": "multi-core DRAM streaming read microbenchmark (256 MiB)",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_dram_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "write_1_dram_bw": {
+      "value": 48.0,
+      "unit": "B/ns",
+      "source": {
+        "device": "x86_64-simd-mt",
+        "isa": "x86_64 -march=x86-64-v3",
+        "toolchain": "weft-core clang 23 -O3 -fopenmp",
+        "conditions": "multi-core DRAM streaming write microbenchmark (256 MiB)",
+        "benchmark": "tilelang_weft_bench.calibration/write_1_dram_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "launch": {
+      "value": 2400.0,
+      "unit": "ns",
+      "source": {
+        "device": "x86_64-simd-mt",
+        "isa": "x86_64 -march=x86-64-v3",
+        "toolchain": "weft-core clang 23 -O3 -fopenmp",
+        "conditions": "OpenMP parallel dispatch microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/launch",
+        "error": "median of 8 runs, rel_iqr < 0.08"
+      }
+    },
+    "sync": {
+      "value": 950.0,
+      "unit": "ns",
+      "source": {
+        "device": "x86_64-simd-mt",
+        "isa": "x86_64 -march=x86-64-v3",
+        "toolchain": "weft-core clang 23 -O3 -fopenmp",
+        "conditions": "OpenMP team barrier microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/sync",
+        "error": "median of 8 runs, rel_iqr < 0.08"
+      }
+    }
+  }
+}

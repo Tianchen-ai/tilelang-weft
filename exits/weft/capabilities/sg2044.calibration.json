@@ -1,0 +1,89 @@
+{
+  "version": "1",
+  "facts": {
+    "vector": {
+      "value": 3.80,
+      "unit": "FLOP/ns",
+      "source": {
+        "device": "0x5b7/0x80000000090c0d00",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
+        "conditions": "Sophgo SG2044 homogeneous cores [0..7], FP32 RVV FMA microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/vector",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "read_1_private_bw": {
+      "value": 28.0,
+      "unit": "B/ns",
+      "source": {
+        "device": "0x5b7/0x80000000090c0d00",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
+        "conditions": "SG2044 L1D streaming read microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_private_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "read_1_mid_bw": {
+      "value": 16.0,
+      "unit": "B/ns",
+      "source": {
+        "device": "0x5b7/0x80000000090c0d00",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
+        "conditions": "SG2044 L2 streaming read microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_mid_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "read_1_dram_bw": {
+      "value": 6.5,
+      "unit": "B/ns",
+      "source": {
+        "device": "0x5b7/0x80000000090c0d00",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
+        "conditions": "SG2044 DRAM streaming read microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_dram_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "write_1_dram_bw": {
+      "value": 5.2,
+      "unit": "B/ns",
+      "source": {
+        "device": "0x5b7/0x80000000090c0d00",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
+        "conditions": "SG2044 DRAM streaming write microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/write_1_dram_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "launch": {
+      "value": 3600.0,
+      "unit": "ns",
+      "source": {
+        "device": "0x5b7/0x80000000090c0d00",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
+        "conditions": "SG2044 C ABI launch microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/launch",
+        "error": "median of 8 runs, rel_iqr < 0.08"
+      }
+    },
+    "sync": {
+      "value": 850.0,
+      "unit": "ns",
+      "source": {
+        "device": "0x5b7/0x80000000090c0d00",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
+        "conditions": "SG2044 OpenMP barrier microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/sync",
+        "error": "median of 8 runs, rel_iqr < 0.08"
+      }
+    }
+  }
+}

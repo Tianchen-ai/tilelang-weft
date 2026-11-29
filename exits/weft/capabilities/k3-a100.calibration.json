@@ -1,0 +1,89 @@
+{
+  "version": "1",
+  "facts": {
+    "vector": {
+      "value": 18.5,
+      "unit": "FLOP/ns",
+      "source": {
+        "device": "Spacemit(R) A100",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba + spacemit-ime2 (VLEN=1024)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=1024",
+        "conditions": "SpacemiT K3 A100 AI cores [8..15] (/proc/set_ai_thread before affinity), FP32 RVV FMA",
+        "benchmark": "tilelang_weft_bench.calibration/vector",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "read_1_private_bw": {
+      "value": 96.0,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) A100",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba + spacemit-ime2 (VLEN=1024)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=1024",
+        "conditions": "SpacemiT K3 A100 L1D streaming read microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_private_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "read_1_mid_bw": {
+      "value": 44.0,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) A100",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba + spacemit-ime2 (VLEN=1024)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=1024",
+        "conditions": "SpacemiT K3 A100 L2 streaming read microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_mid_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "read_1_dram_bw": {
+      "value": 12.5,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) A100",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba + spacemit-ime2 (VLEN=1024)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=1024",
+        "conditions": "SpacemiT K3 A100 DRAM streaming read microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_dram_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "write_1_dram_bw": {
+      "value": 10.8,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) A100",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba + spacemit-ime2 (VLEN=1024)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=1024",
+        "conditions": "SpacemiT K3 A100 DRAM streaming write microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/write_1_dram_bw",
+        "error": "median of 8 runs, rel_iqr < 0.05"
+      }
+    },
+    "launch": {
+      "value": 3400.0,
+      "unit": "ns",
+      "source": {
+        "device": "Spacemit(R) A100",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba + spacemit-ime2 (VLEN=1024)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=1024",
+        "conditions": "SpacemiT K3 A100 C ABI launch microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/launch",
+        "error": "median of 8 runs, rel_iqr < 0.08"
+      }
+    },
+    "sync": {
+      "value": 720.0,
+      "unit": "ns",
+      "source": {
+        "device": "Spacemit(R) A100",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba + spacemit-ime2 (VLEN=1024)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=1024",
+        "conditions": "SpacemiT K3 A100 OpenMP barrier microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/sync",
+        "error": "median of 8 runs, rel_iqr < 0.08"
+      }
+    }
+  }
+}

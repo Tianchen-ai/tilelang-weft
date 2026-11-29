@@ -1,0 +1,85 @@
+{
+  "name": "tilelang_weft",
+  "version": "2.0.0",
+  "compilerinfra": "0.6.0",
+  "levels": [
+    {
+      "name": "algorithm",
+      "responsibility": "Tile dataflow, composite encodings and numerical contracts"
+    },
+    {
+      "name": "execution",
+      "responsibility": "Multi-core task partitioning, tile blocking and contraction realization"
+    },
+    {
+      "name": "storage",
+      "responsibility": "Cache-aware panel packing, activation staging and arena lifetimes"
+    }
+  ],
+  "nodes": [
+    {
+      "name": "tile",
+      "level": "algorithm",
+      "parent": "entry",
+      "contract": "Typed tile operations over dense and encoded logical views",
+      "boundaries": [
+        "imported",
+        "canonical"
+      ]
+    },
+    {
+      "name": "cpu",
+      "level": "execution",
+      "parent": "tile@canonical",
+      "contract": "Partitioned CPU cohort tasks with resolved contraction topologies",
+      "boundaries": [
+        "formed",
+        "decided",
+        "tasked"
+      ]
+    },
+    {
+      "name": "supply",
+      "level": "storage",
+      "parent": "cpu@tasked",
+      "contract": "Explicit panel residency, hoisted preparations and bounded arena storage",
+      "boundaries": [
+        "formed",
+        "staged",
+        "allocated"
+      ]
+    }
+  ],
+  "exits": [
+    {
+      "name": "weft",
+      "at": "supply@allocated",
+      "description": "Native RISC-V (RVV/IME/BF16) and x86 (AVX-512/AMX) CPU program via Weft Core 0.2",
+      "boundaries": [
+        "bound",
+        "legal",
+        "realized",
+        "callable"
+      ]
+    }
+  ],
+  "runtimes": [
+    "tile",
+    "cpu",
+    "weft"
+  ],
+  "frontend": {
+    "language": "python",
+    "entry": "importer:root_ir"
+  },
+  "configuration": "cmake/default.json",
+  "build": {
+    "configure_args": []
+  },
+  "bench": {
+    "package": "tilelang_weft_bench.compilerinfra_adapter"
+  },
+  "install": {
+    "python": "python3"
+  }
+}

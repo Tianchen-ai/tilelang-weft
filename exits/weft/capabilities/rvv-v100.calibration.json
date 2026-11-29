@@ -1,0 +1,89 @@
+{
+  "version": "1",
+  "facts": {
+    "vector": {
+      "value": 5.05,
+      "unit": "FLOP/ns",
+      "source": {
+        "device": "0x710/0x8000000058000002",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs_zfbfmin_zvfbfmin_zvfbfwma (VLEN=256)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
+        "conditions": "homogeneous SpacemiT V100 cores [0..7], FP32 RVV FMA microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/vector",
+        "error": "range [4.99, 5.11], n=8"
+      }
+    },
+    "read_1_private_bw": {
+      "value": 39.75,
+      "unit": "B/ns",
+      "source": {
+        "device": "0x710/0x8000000058000002",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs_zfbfmin_zvfbfmin_zvfbfwma (VLEN=256)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
+        "conditions": "V100 L1D streaming read microbenchmark (16 KiB)",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_private_bw",
+        "error": "range [35.42, 43.69], n=8"
+      }
+    },
+    "read_1_mid_bw": {
+      "value": 21.10,
+      "unit": "B/ns",
+      "source": {
+        "device": "0x710/0x8000000058000002",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs_zfbfmin_zvfbfmin_zvfbfwma (VLEN=256)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
+        "conditions": "V100 L2 streaming read microbenchmark (512 KiB)",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_mid_bw",
+        "error": "range [20.77, 21.53], n=8"
+      }
+    },
+    "read_1_dram_bw": {
+      "value": 4.38,
+      "unit": "B/ns",
+      "source": {
+        "device": "0x710/0x8000000058000002",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs_zfbfmin_zvfbfmin_zvfbfwma (VLEN=256)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
+        "conditions": "V100 DRAM streaming read microbenchmark (256 MiB)",
+        "benchmark": "tilelang_weft_bench.calibration/read_1_dram_bw",
+        "error": "range [4.13, 4.68], n=8"
+      }
+    },
+    "write_1_dram_bw": {
+      "value": 22.33,
+      "unit": "B/ns",
+      "source": {
+        "device": "0x710/0x8000000058000002",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs_zfbfmin_zvfbfmin_zvfbfwma (VLEN=256)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
+        "conditions": "V100 DRAM streaming write microbenchmark (256 MiB)",
+        "benchmark": "tilelang_weft_bench.calibration/write_1_dram_bw",
+        "error": "range [21.83, 22.34], n=8"
+      }
+    },
+    "launch": {
+      "value": 3200.0,
+      "unit": "ns",
+      "source": {
+        "device": "0x710/0x8000000058000002",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs_zfbfmin_zvfbfmin_zvfbfwma (VLEN=256)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
+        "conditions": "V100 C ABI launch microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/launch",
+        "error": "range [1600, 4800], n=8"
+      }
+    },
+    "sync": {
+      "value": 376.0,
+      "unit": "ns",
+      "source": {
+        "device": "0x710/0x8000000058000002",
+        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs_zfbfmin_zvfbfmin_zvfbfwma (VLEN=256)",
+        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
+        "conditions": "V100 OpenMP barrier microbenchmark",
+        "benchmark": "tilelang_weft_bench.calibration/sync",
+        "error": "range [374.4, 464.8], n=8"
+      }
+    }
+  }
+}

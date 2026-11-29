@@ -1,0 +1,17 @@
+{
+  "reuse": "vendor",
+  "nodes": {
+    "cpu": {
+      "decisions": {
+        "levels/execution/cpu::work-partition": {
+          "strategies": [
+            "levels/execution/cpu::cohort-grains"
+          ],
+          "model": "levels/execution/cpu::cohort-partition-cost",
+          "realizer": "levels/execution/cpu::apply-work-partition"
+        }
+      }
+    }
+  },
+  "exits": {}
+}
