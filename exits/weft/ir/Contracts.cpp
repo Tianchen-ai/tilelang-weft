@@ -112,22 +112,17 @@ void registerWeftContracts(Unit &unit) {
 
   // 3. SpacemiT K1 IME1 matrix contraction (cores [0..3] only).
   addPair("weft-spacemit-ime1", "weft-dot-spacemit-ime1", Reuse::Vendor,
-          {ScalarTypeKind::I4, ScalarTypeKind::I8, ScalarTypeKind::UI8,
-           ScalarTypeKind::I16, ScalarTypeKind::I32},
-          {ScalarTypeKind::I32}, cab::kFeatIme1);
+          {ScalarTypeKind::AnyInteger}, {ScalarTypeKind::I32}, cab::kFeatIme1);
 
   // 4. SpacemiT K3 A100 IME2 matrix contraction (cores [8..15], including I4 nibble dot!).
   addPair("weft-spacemit-ime2", "weft-dot-spacemit-ime2", Reuse::Vendor,
-          {ScalarTypeKind::F16, ScalarTypeKind::BF16, ScalarTypeKind::I4,
-           ScalarTypeKind::I8, ScalarTypeKind::UI8, ScalarTypeKind::I16,
-           ScalarTypeKind::I32},
+          {ScalarTypeKind::F16, ScalarTypeKind::BF16, ScalarTypeKind::AnyInteger},
           {ScalarTypeKind::F32, ScalarTypeKind::I32}, cab::kFeatIme2);
 
-  // 5. x86 AVX-VNNI / AVX2 widening INT8 MAC contraction (Native).
+  // 5. x86 AVX-VNNI / AVX2 widening INT8/sub-byte MAC contraction (Native).
   addPair("weft-x86-avx-vnni", "weft-dot-x86-avx-vnni", Reuse::Native,
-          {ScalarTypeKind::I4, ScalarTypeKind::I8, ScalarTypeKind::UI8,
-           ScalarTypeKind::I16, ScalarTypeKind::I32},
-          {ScalarTypeKind::I32}, cab::kFeatAvxVnni);
+          {ScalarTypeKind::AnyInteger}, {ScalarTypeKind::I32},
+          cab::kFeatAvxVnni);
 
   // 6. x86_64 oneDNN SEQ BRGeMM FP32 contraction (Vendor, 2D TaskContractOp).
   addPair("onednn-brgemm-f32", "", Reuse::Vendor, {ScalarTypeKind::F32},

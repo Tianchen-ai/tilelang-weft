@@ -1860,9 +1860,9 @@ class TileASTImporter:
         raise KeyError(f"unknown tensor dimension symbol {d!r}")
 
     def _is_ptr_rooted(self, expr: ast.AST) -> bool:
-        cur = expr
+        cur = self._unwrap_static_ifexp(expr)
         while isinstance(cur, ast.Subscript):
-            cur = cur.value
+            cur = self._unwrap_static_ifexp(cur.value)
         return isinstance(cur, ast.Name) and cur.id in self.ptrs
 
     def _compute_ptr_scalar_or_parallel_offset(
@@ -2338,6 +2338,7 @@ class TileASTImporter:
         )
 
     def _is_view_rooted(self, expr: ast.AST) -> bool:
+        expr = self._unwrap_static_ifexp(expr)
         if isinstance(expr, ast.Name):
             return expr.id in self.views or expr.id in self.slice_bindings
         if isinstance(expr, ast.Subscript):
@@ -2349,6 +2350,7 @@ class TileASTImporter:
     def _parse_view_region(
         self, expr: ast.AST, expected_extents: tuple[int, ...] | None = None
     ) -> SliceSpec:
+        expr = self._unwrap_static_ifexp(expr)
         if isinstance(expr, ast.Name):
             if expr.id in self.slice_bindings:
                 return self.slice_bindings[expr.id]
@@ -2632,6 +2634,7 @@ class TileASTImporter:
             loc.validity_mask = None
 
     def _read_local_region(self, node: ast.AST) -> tuple[SSAVal, int | None]:
+        node = self._unwrap_static_ifexp(node)
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in self.records:
             return self.emit_field_on_record(self.records[node.value.id], node.attr)
         if isinstance(node, ast.Name) and node.id in self.locals:
@@ -3061,7 +3064,7 @@ class TileASTImporter:
             self.scalars[name] = v
 
     def _import_load_into_name(self, name: str, call: ast.Call) -> None:
-        src = call.args[0]
+        src = self._unwrap_static_ifexp(call.args[0])
         kw_map = {kw.arg: kw.value for kw in call.keywords if kw.arg}
         at_node = kw_map.get("at")
         bounds_node = kw_map.get("bounds")
@@ -3205,7 +3208,7 @@ class TileASTImporter:
             loc.validity_mask = None
             return
         if cname == "copy":
-            src, dst = expr.args[0], expr.args[1]
+            src, dst = self._unwrap_static_ifexp(expr.args[0]), self._unwrap_static_ifexp(expr.args[1])
             src_is_local = self._is_local_ref(src)
             dst_is_local = self._is_local_ref(dst)
             if not src_is_local and dst_is_local:
@@ -3262,6 +3265,7 @@ class TileASTImporter:
         raise ValueError(f"unsupported statement call in @T.prim_func: {ast.dump(expr)}")
 
     def _is_local_ref(self, node: ast.AST) -> bool:
+        node = self._unwrap_static_ifexp(node)
         if isinstance(node, ast.Name):
             return node.id in self.locals
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
@@ -3271,6 +3275,7 @@ class TileASTImporter:
         return False
 
     def _lookup_local(self, node: ast.AST) -> LocalVar:
+        node = self._unwrap_static_ifexp(node)
         if isinstance(node, ast.Name) and node.id in self.locals:
             return self.locals[node.id]
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id in self.locals:
@@ -5415,9 +5420,15 @@ class TileASTImporter:
             return acc
 
         if isinstance(node, ast.IfExp):
-            st_c = self._try_eval_static(node.test)
-            if isinstance(st_c, bool):
-                return self._expr_parallel(node.body if st_c else node.orelse, par_extents, par_axes, par_coord_map, active_mask)
+            st_c = self._try_eval_static_sentinel(node.test)
+            if st_c is not self._NOT_STATIC:
+                return self._expr_parallel(
+                    node.body if bool(st_c) else node.orelse,
+                    par_extents,
+                    par_axes,
+                    par_coord_map,
+                    active_mask,
+                )
             c = self._expr_parallel(node.test, par_extents, par_axes, par_coord_map, active_mask)
             tv = self._expr_parallel(node.body, par_extents, par_axes, par_coord_map, active_mask)
             fv = self._expr_parallel(node.orelse, par_extents, par_axes, par_coord_map, active_mask)

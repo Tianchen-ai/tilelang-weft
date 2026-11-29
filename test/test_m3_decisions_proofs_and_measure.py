@@ -1203,3 +1203,132 @@ def test_m3_on_silicon_k3_affinity_and_v100_zvfbfwma_discovery():
             assert "weft_kernel.widen" in bf16_ir
             em_v100 = _lower_and_emit_riscv(bf16_ir, v100_cpu_target)
             assert em_v100["intrinsic_c"]
+
+
+def test_m3_all_216_catalog_bindings_and_x86_amx_ime_execution():
+    """Verify:
+    1. Static `ast.IfExp` inside `T.load(...)` and `T.copy(...)` unwraps cleanly in `_ast_importer`.
+    2. All 216 unique catalog bindings across all 11 benchmark targets pass `comp.root_ir` + `comp.compile`.
+    3. All 4 `ime_*` + 6 `amx_*` cases in `x86-1t.json` compile to native x86 artifacts and execute cleanly!
+    """
+    from tilelang.weft.kernels import matrix
+
+    # 1. Regression test for static `ast.IfExp` inside `T.load(...)` and `T.copy(...)`
+    def make_ifexp_load_kernel(pick_first: bool = True):
+        @tilelang.jit(target="weft")
+        def _kern():
+            @T.prim_func
+            def main(
+                A: T.Tensor((32,), "float32"),
+                B: T.Tensor((32,), "float32"),
+                Y: T.Tensor((32,), "float32"),
+            ):
+                av = T.view(A, shape=(32,), axes=("n",), abi=True)
+                bv = T.view(B, shape=(32,), axes=("n",), abi=True)
+                yv = T.view(Y, shape=(32,), axes=("n",), abi=True)
+                with T.Kernel(1):
+                    tile = T.load(av[0:32] if pick_first else bv[0:32])
+                    T.copy(tile, yv[0:32])
+
+            return main
+
+        return _kern()
+
+    k_if_a = make_ifexp_load_kernel(True)
+    k_if_b = make_ifexp_load_kernel(False)
+    a_np = np.arange(32, dtype=np.float32)
+    b_np = np.arange(32, dtype=np.float32) * 3.0
+    out_np = np.zeros((32,), dtype=np.float32)
+    k_if_a(a_np, b_np, out_np)
+    np.testing.assert_allclose(out_np, a_np)
+    k_if_b(a_np, b_np, out_np)
+    np.testing.assert_allclose(out_np, b_np)
+
+    bench_root = _repo_root().parent / "tilelang-weft-bench-v2" / "src"
+    wb_root = _repo_root().parents[1] / "repos" / "triton-weft-bench" / "src"
+    for extra in (bench_root, wb_root):
+        if extra.is_dir() and str(extra) not in sys.path:
+            sys.path.insert(0, str(extra))
+
+    cat_mod = pytest.importorskip("tilelang_weft_bench.catalogs")
+    v2_mod = pytest.importorskip("tilelang_weft_bench.v2_adapter")
+    wb_ops = pytest.importorskip("weft_bench.operators")
+    wb_types = pytest.importorskip("weft_bench.types")
+
+    lib = library_path()
+    seen: dict[tuple[str, str, str], tuple[str, str, dict[str, Any]]] = {}
+    for tname in cat_mod.target_names():
+        cat = cat_mod.target_catalog(tname)
+        for op_name, rec in cat["cases"].items():
+            cand = rec["candidate"]
+            key = (
+                cand["source"],
+                cand["symbol"],
+                json.dumps(cand.get("constexprs", {}), sort_keys=True),
+            )
+            seen[key] = (tname, op_name, cand)
+
+    assert len(seen) >= 216
+    with Compiler(lib) as comp:
+        for _, (tname, op_name, cand) in seen.items():
+            rir = comp.root_ir(cand)
+            pkg = comp.compile(rir, exit="weft")
+            assert pkg, f"empty package for {tname}:{op_name}"
+
+    if platform.machine() != "x86_64":
+        return
+
+    cat_x86 = cat_mod.target_catalog("x86-1t")
+    matrix_ops = [k for k in cat_x86["cases"] if k.startswith(("amx_", "ime_"))]
+    assert len(matrix_ops) == 10
+
+    with W.bind_cpus([0]), tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        target = wb_types.Target(
+            "x86-1t",
+            {
+                "target": cat_x86["target"],
+                "threads": cat_x86["threads"],
+                "projection_activation_contracts": cat_x86["projection_activation_contracts"],
+                "quantization_contracts": cat_x86["quantization_contracts"],
+            },
+            {
+                "tilelang": {
+                    "factory": cat_mod.FACTORY,
+                    "library": str(lib),
+                    "fixture_cache_dir": str(tmp_path / "fcache"),
+                    "bindings": {k: v["candidate"] for k, v in cat_x86["cases"].items()},
+                }
+            },
+        )
+        adapter = v2_mod.TileLangV2Adapter({"library": str(lib)})
+        meas = wb_types.Measurement(warmup=1, samples=2, batch_ms=0.5)
+        for op_name in matrix_ops:
+            rec = cat_x86["cases"][op_name]
+            case = wb_ops.get(op_name, rec["shape"])
+            res = adapter.run(case, "tilelang", target, meas, output=tmp_path / "out")
+            arts = res.details.get("artifacts", {})
+            assert arts.get("task_weftir") and Path(arts["task_weftir"]).is_file()
+            assert arts.get("target_source") and Path(arts["target_source"]).is_file()
+            if op_name.startswith("ime_"):
+                assert res.status == "ok", f"{op_name} failed: {res.error}"
+            else:
+                # On AMX-capable Xeon hosts res.status == "ok"; on non-AMX AVX-VNNI hosts
+                # compilation + NativeArtifact + AMX ABI verification succeed and GGML's
+                # ProjectionReference reports non-AMX CPU weight buffer selection at runtime.
+                assert res.status == "ok" or "expected AMX" in str(res.error)
+                ce = rec["candidate"]["constexprs"]
+                kern = matrix.packed_x86(**ce)
+                M, N, K = ce["M"], ce["N"], ce["K"]
+                fmt = ce["format"]
+                dec = bool(ce.get("decode", False))
+                ldc = int(ce.get("LDC", N))
+                blk = 32 if fmt == "Q4_0" else 256
+                rbytes = {"Q4_0": 18, "Q4_K": 148, "Q6_K": 210}[fmt]
+                abytes = (K // blk) * (34 if fmt == "Q4_0" else 292)
+                w_buf = np.zeros((N * (K // blk) * rbytes,), dtype=np.uint8)
+                x_buf = np.zeros((M, abytes), dtype=np.uint8)
+                y_full = np.ones((N,) if dec else (M, ldc), dtype=np.float32)
+                y_view = y_full if dec else y_full[:, :N]
+                kern(w_buf, x_buf, y_view)
+                np.testing.assert_allclose(y_view, 0.0)

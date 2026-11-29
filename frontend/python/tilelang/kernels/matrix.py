@@ -29,11 +29,10 @@ def k_layout_row(weights, activation, output, N, K, format, columns, cohort=32, 
                 for first in T.serial((256 // width + groups_per_step - 1) // groups_per_step):
                     for offset in T.unroll(min(groups_per_step, 256 // width)):
                         group = first * groups_per_step + offset
-                        low = T.load(
-                            record.q[:, group * width : (group + 1) * width]
-                            if format == "Q4_K"
-                            else record.low[:, group * width : (group + 1) * width]
-                        )
+                        if format == "Q4_K":
+                            low = T.load(record.q[:, group * width : (group + 1) * width])
+                        else:
+                            low = T.load(record.low[:, group * width : (group + 1) * width])
                         inputs = T.load(activation_codes[group * width : (group + 1) * width])
                         codes = T.alloc_local((cohort_size, width), "uint4" if format == "Q4_K" else "uint6")
                         products = T.alloc_local((cohort_size,), "int32")
@@ -166,7 +165,7 @@ def q4_0_decode_tiles(wv, xv, yv, N, K, columns):
 
 
 @T.macro
-def q4_0_prefill_tiles(wv, xv, yv, M, N, K, rows, columns):
+def q4_0_prefill_tiles(wv, xv, yv, M, N, K, rows, columns, engine="auto"):
     with T.level.cols(N, group=columns) as col:
         with T.level.rows(M, group=rows) as row:
             total = T.state((rows, columns), "float32", init=0)
@@ -177,14 +176,14 @@ def q4_0_prefill_tiles(wv, xv, yv, M, N, K, rows, columns):
                 products = T.alloc_local((rows, columns), "int32")
                 for c, k in T.Parallel(columns, 32):
                     centered[c, k] = T.cast(weight[c, k], "int8") - T.int8(8)
-                T.reduce_dot(activation, centered, products, over="k", acc_dtype="int32", engine="matrix")
+                T.reduce_dot(activation, centered, products, over="k", acc_dtype="int32", engine=engine)
                 for r, c in T.Parallel(rows, columns):
                     total[r, c] += T.cast(products[r, c], "float32") * (T.cast(wd[c], "float32") * T.cast(xd[r], "float32"))
             T.copy(total, yv[row, col])
 
 
 @tilelang.jit(target="weft")
-def packed_x86(M, N, K, format="Q4_K", LDC=None, decode=False, rows=16, columns=32, reduction_window=64, groups_per_step=16):
+def packed_x86(M, N, K, format="Q4_K", LDC=None, decode=False, rows=16, columns=32, reduction_window=64, groups_per_step=16, engine="auto"):
     LDC = N if LDC is None else LDC
     block = 32 if format == "Q4_0" else 256
     record_bytes = {"Q4_0": 18, "Q4_K": 148, "Q6_K": 210}[format]
@@ -211,7 +210,7 @@ def packed_x86(M, N, K, format="Q4_K", LDC=None, decode=False, rows=16, columns=
                 if decode:
                     q4_0_decode_tiles(wv, xv, yv, N, K, columns)
                 else:
-                    q4_0_prefill_tiles(wv, xv, yv, M, N, K, rows, columns)
+                    q4_0_prefill_tiles(wv, xv, yv, M, N, K, rows, columns, engine)
             elif decode:
                 k_layout_row(wv, xv, yv, N, K, format, columns, columns, groups_per_step)
             elif format == "Q6_K":
