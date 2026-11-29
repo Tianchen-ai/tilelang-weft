@@ -474,50 +474,116 @@ def test_m3_family2_tile_blocking_cache_tiers_and_preservation():
             assert "16, 32, 64" in pres[0]["value"]
 
 
+def _lower_and_emit_riscv(weftir: str, cpu_target: Any) -> dict[str, Any]:
+    from dataclasses import asdict
+    from weft_core import compiler as weft_compiler
+    from weft_core.options import WeftOptions
+
+    mod = weft_compiler.parse_module(weftir)
+    mod.verify()
+    opts = WeftOptions(
+        num_cpu_threads=0,
+        matrix_extension=cpu_target.matrix_extension,
+        data_cache=cpu_target.data_cache,
+    )
+    bindings = {**asdict(cpu_target), **asdict(opts)}
+    lowered, _ = weft_compiler.lower(mod, bindings)
+    return weft_compiler.emit(lowered)
+
+
 def test_m3_family3_contraction_engine_isa_gates_narrow_acc_and_ime2_nibble_split():
+    from weft_core.target import CPUTarget
+
     fam_ce = "levels/execution/cpu::contraction-engine"
     k_bf16 = linear.full_reduction(64, 256, 256, dtype="bfloat16", acc_dtype="float32")
-    k_s8_gemm = linear.full_reduction(16, 32, 32, dtype="int8", acc_dtype="int32")
+    # Legal 4x16x32 tile for SpacemiT K1 IME1 (`(4/4)*(16/4) = 4 <= 4` atoms)
+    k_s8_ime1 = linear.full_reduction(4, 16, 32, dtype="int8", acc_dtype="int32", rows=4, columns=16)
+    # 8x12x32 exceeds K1 IME1's 4-atom budget (`2 * 3 = 6 > 4`) while fitting in VLEN=256 RVV regs
+    k_s8_unaligned_k1 = linear.full_reduction(
+        8, 12, 32, dtype="int8", acc_dtype="int32", rows=8, columns=12
+    )
+    # 16x24x32 exceeds K3-A100 IME2's 4-atom budget (`2 * 3 = 6 > 4`) while fitting in VLEN=1024 RVV regs
+    k_s8_unaligned_a100 = linear.full_reduction(
+        16, 24, 32, dtype="int8", acc_dtype="int32", rows=16, columns=24
+    )
     k_q4k = packed.projection(1, 256, 256, format="Q4_K", activation="Q8_K")
     k_q80 = packed.projection(1, 256, 256, format="Q8_0", activation="Q8_0")
 
-    # Bounded [-8, 7] weight contraction on k3-a100 triggering C++ IME2 4-bit nibble split!
+    # Legal 8x16x32 bounded [-8, 7] weight contraction on k3-a100 triggering C++ IME2 4-bit nibble split!
     @tilelang.jit(target="weft")
     def k_ime2_i4_synth():
         @T.prim_func
         def main(
-            A: T.Tensor((16, 32), "int8"),
-            B: T.Tensor((32, 32), "uint8"),
-            C: T.Tensor((16, 32), "int32"),
+            A: T.Tensor((8, 32), "int8"),
+            B: T.Tensor((16, 32), "uint8"),
+            C: T.Tensor((8, 16), "int32"),
         ):
             T.func_attr({"tir.noalias": True})
-            av = T.view(A, shape=(16, 32), axes=("m", "k"), abi=True)
-            bv = T.view(B, shape=(32, 32), axes=("n", "k"), abi=True)
-            cv = T.view(C, shape=(16, 32), axes=("m", "n"), abi=True)
+            av = T.view(A, shape=(8, 32), axes=("m", "k"), abi=True)
+            bv = T.view(B, shape=(16, 32), axes=("n", "k"), abi=True)
+            cv = T.view(C, shape=(8, 16), axes=("m", "n"), abi=True)
             with T.Kernel(1):
-                act = T.load(av[0:16, 0:32])
-                raw_w = T.load(bv[0:32, 0:32])
-                w_nib = T.alloc_local((32, 32), "int8")
-                acc = T.alloc_local((16, 32), "int32")
+                act = T.load(av[0:8, 0:32])
+                raw_w = T.load(bv[0:16, 0:32])
+                w_nib = T.alloc_local((16, 32), "int8")
+                acc = T.alloc_local((8, 16), "int32")
                 T.fill(acc, 0)
-                for n, k in T.Parallel(32, 32):
+                for n, k in T.Parallel(16, 32):
                     w_nib[n, k] = T.cast(raw_w[n, k] & 15, "int8") - 8
                 T.gemm(act, w_nib, acc, transpose_B=True)
-                T.copy(acc, cv[0:16, 0:32])
+                T.copy(acc, cv[0:8, 0:16])
 
         return main
 
     ime2_kern = k_ime2_i4_synth()
 
+    k1_cpu_target = CPUTarget(
+        "weft",
+        "riscv64",
+        "rv64gcv_zfh_zvfh_zba_zbb_zbc_zbs",
+        "lp64d",
+        256,
+        "spacemit-ime1",
+        None,
+    )
+    k3_a100_cpu_target = CPUTarget(
+        "weft",
+        "riscv64",
+        "rv64gcv_zfh_zvfh_zba_zbb_zbc_zbs",
+        "lp64d",
+        1024,
+        "spacemit-ime2",
+        None,
+    )
+
     with Compiler(library_path()) as base:
-        # 1. K1 [0..3] selects spacemit-ime1-i8; K1 [4..7] (ime1_cores_valid=False) eliminates it!
+        # 1. K1 [0..3]: legal 4x16x32 selects spacemit-ime1-i8 & lowers through weft_compiler;
+        #    unaligned 16x32x32 prunes spacemit-ime1-i8 (4-atom budget) & lowers via rvv-i8-widening!
         with base.derive({"exits": {"weft": {"options": PROFILES_6["k1"]}}}) as ck1_valid:
-            _, r_k1_ok = ck1_valid.compile(k_s8_gemm._root_bytes, exit="weft", explain=True)
+            pkg_k1_ok, r_k1_ok = ck1_valid.compile(
+                k_s8_ime1._root_bytes, exit="weft", explain=True
+            )
             assert _selected_by_family(r_k1_ok)[fam_ce] == "spacemit-ime1-i8"
+            k1_ir = json.loads(pkg_k1_ok.decode("utf-8"))["task.weftir"]
+            em_k1 = _lower_and_emit_riscv(k1_ir, k1_cpu_target)
+            assert "spacemit-ime1" in em_k1["kernels"][0]["used_extensions"]
+
+            pkg_k1_unaligned, r_k1_unaligned = ck1_valid.compile(
+                k_s8_unaligned_k1._root_bytes, exit="weft", explain=True
+            )
+            cands_k1_u = {
+                c["candidate"]: c for c in _candidates_by_family(r_k1_unaligned)[fam_ce]
+            }
+            assert cands_k1_u["spacemit-ime1-i8"]["eliminated"] is True
+            assert "4-atom" in cands_k1_u["spacemit-ime1-i8"]["reason"]
+            assert _selected_by_family(r_k1_unaligned)[fam_ce] == "rvv-i8-widening"
+            k1_u_ir = json.loads(pkg_k1_unaligned.decode("utf-8"))["task.weftir"]
+            em_k1_u = _lower_and_emit_riscv(k1_u_ir, k1_cpu_target)
+            assert em_k1_u["intrinsic_c"]
 
         k1_high_cores = dict(PROFILES_6["k1"], **{"spacemit-ime1": False, "ime1_cores_valid": False})
         with base.derive({"exits": {"weft": {"options": k1_high_cores}}}) as ck1_bad:
-            _, r_k1_no = ck1_bad.compile(k_s8_gemm._root_bytes, exit="weft", explain=True)
+            _, r_k1_no = ck1_bad.compile(k_s8_ime1._root_bytes, exit="weft", explain=True)
             cands_no = {c["candidate"]: c for c in _candidates_by_family(r_k1_no)[fam_ce]}
             assert cands_no["spacemit-ime1-i8"]["eliminated"] is True
             assert _selected_by_family(r_k1_no)[fam_ce] == "rvv-i8-widening"
@@ -544,19 +610,41 @@ def test_m3_family3_contraction_engine_isa_gates_narrow_acc_and_ime2_nibble_spli
 
         # 4. x86-1t selects x86-avx-vnni on int8
         with base.derive({"exits": {"weft": {"options": PROFILES_6["x86-1t"]}}}) as cx86:
-            _, r_x86_s8 = cx86.compile(k_s8_gemm._root_bytes, exit="weft", explain=True)
+            _, r_x86_s8 = cx86.compile(k_s8_unaligned_a100._root_bytes, exit="weft", explain=True)
             assert _selected_by_family(r_x86_s8)[fam_ce] == "x86-avx-vnni"
 
-        # 5. k3-a100 selects spacemit-ime2-i4 and synthesizes nibble split + zero-point compensation in C++!
+        # 5. k3-a100 selects spacemit-ime2-i4 on legal 8x32x32, synthesizes cast+widen nibble split
+        #    (zero `weft_kernel.narrow`), lowers + emits cleanly through weft_compiler, AND prunes
+        #    unaligned 16x24x32 (`2 * 3 = 6 > 4` atoms)!
         with base.derive({"exits": {"weft": {"options": PROFILES_6["k3-a100"]}}}) as ca100:
             pkg_bytes, r_ime2 = ca100.compile(ime2_kern._root_bytes, exit="weft", explain=True)
             assert _selected_by_family(r_ime2)[fam_ce] == "spacemit-ime2-i4"
             pkg_doc = json.loads(pkg_bytes.decode("utf-8"))
             weftir = pkg_doc["task.weftir"]
+            assert "weft_kernel.narrow" not in weftir
+            assert "weft_kernel.cast" in weftir
+            assert "weft_kernel.widen" in weftir
             assert 'kind = "shr"' in weftir
             assert 'kind = "and"' in weftir
             assert "si4" in weftir and "ui4" in weftir
             assert weftir.count("outer_contract") >= 2
+            em_ime2 = _lower_and_emit_riscv(weftir, k3_a100_cpu_target)
+            assert "spacemit-ime2" in em_ime2["kernels"][0]["used_extensions"]
+            assert em_ime2["intrinsic_c"]
+
+            pkg_a100_u, r_a100_u = ca100.compile(
+                k_s8_unaligned_a100._root_bytes, exit="weft", explain=True
+            )
+            cands_a100_u = {
+                c["candidate"]: c for c in _candidates_by_family(r_a100_u)[fam_ce]
+            }
+            assert cands_a100_u["spacemit-ime2-i8"]["eliminated"] is True
+            assert "4-atom" in cands_a100_u["spacemit-ime2-i8"]["reason"]
+            assert cands_a100_u["spacemit-ime2-i4"]["eliminated"] is True
+            assert _selected_by_family(r_a100_u)[fam_ce] == "rvv-i8-widening"
+            a100_u_ir = json.loads(pkg_a100_u.decode("utf-8"))["task.weftir"]
+            em_a100_u = _lower_and_emit_riscv(a100_u_ir, k3_a100_cpu_target)
+            assert em_a100_u["intrinsic_c"]
 
 
 def test_m3_family4_5_6_supply_residency_pipeline_and_vector_schedule():
@@ -955,3 +1043,163 @@ def test_m3_live_bench_adapter_measure_integration():
         assert res["winner_row_id"] == "0"
         assert len(res["measurements"]) == 1
         assert res["measurements"][0]["status"] == "passed"
+
+
+def test_m3_on_silicon_k3_affinity_and_v100_zvfbfwma_discovery():
+    """Verify Findings A & B from 6-profile on-silicon hardware validation:
+    - Finding A: Heterogeneous `k3` `/proc/cpuinfo` (`0..7` X100 + `8..15` A100) filtered by
+      active `sched_getaffinity` cores in both C++ (`identifyRiscvCalibrationFromCpuinfo`) and
+      Python (`_identify_riscv_profile_from_records`).
+    - Finding B: `v100` `/proc/cpuinfo` `isa` line (`..._zfbfmin_zvfbfmin_zvfbfwma`) unioned
+      into `isa_set` BEFORE computing `has_zvfbfmin`/`has_zvfbfwma`, and appended onto
+      `CPUTarget.march` so `weft_core.compiler.lower`/`emit` accepts `rvv-zvfbfwma` BF16 IR.
+    """
+    # --- Finding A: Heterogeneous K3 `/proc/cpuinfo` (0..7 = X100, 8..15 = A100) ---
+    stanzas: list[str] = []
+    for cid in range(8):
+        stanzas.append(
+            f"processor\t: {cid}\n"
+            f"hart\t\t: {cid}\n"
+            "model name\t: Spacemit(R) X100\n"
+            "isa\t\t: rv64imafdcv_zba_zbb_zbc_zbs_zfh_zvfh_zicbop_zihintpause\n"
+            "mmu\t\t: sv48\n"
+            "mvendorid\t: 0x710\n"
+            "marchid\t\t: 0x8000000058000002\n"
+            "mimpid\t\t: 0x33d8a600\n"
+        )
+    for cid in range(8, 16):
+        stanzas.append(
+            f"processor\t: {cid}\n"
+            f"hart\t\t: {cid}\n"
+            "model name\t: Spacemit(R) A100\n"
+            "isa\t\t: rv64imafdcv_zba_zbb_zbc_zbs_zfh_zvfh_zicbop_zihintpause\n"
+            "mmu\t\t: sv48\n"
+            "mvendorid\t: 0x710\n"
+            "marchid\t\t: 0x8000000041000002\n"
+            "mimpid\t\t: 0x1000000049772200\n"
+        )
+    k3_cpuinfo = "\n".join(stanzas)
+
+    kern_ln = normalization.layer_norm(16, 256)
+    with Compiler(library_path()) as base:
+        cpu_prof = base.runtime("cpu", "binding.profile")
+        weft_tgt = base.runtime("weft", "binding.target")
+
+        k3_records = cpu_prof.parse_cpuinfo(k3_cpuinfo)
+        assert len(k3_records) == 16
+        assert (
+            cpu_prof._identify_riscv_profile_from_records(
+                tuple(range(0, 8)), False, k3_records
+            )
+            == "k3-x100"
+        )
+        assert (
+            cpu_prof._identify_riscv_profile_from_records(
+                tuple(range(8, 16)), False, k3_records
+            )
+            == "k3-a100"
+        )
+
+        # C++ `identifyRiscvCalibrationFromCpuinfo` via `exits.weft.options` (`calibration=""`)
+        opts_k3_low = {
+            "arch": "riscv64",
+            "calibration": "",
+            "cpuinfo_text": k3_cpuinfo,
+            "allowed_cores": list(range(0, 8)),
+            "vector_bits": 256,
+            "workers": 8,
+        }
+        opts_k3_high = {
+            "arch": "riscv64",
+            "calibration": "",
+            "cpuinfo_text": k3_cpuinfo,
+            "allowed_cores": list(range(8, 16)),
+            "vector_bits": 1024,
+            "workers": 8,
+            "spacemit-ime2": True,
+        }
+        with base.derive({"exits": {"weft": {"options": opts_k3_low}}}) as c_low:
+            _, r_low = c_low.compile(kern_ln._root_bytes, exit="weft", explain=True)
+            assert r_low["calibration_profile"] == "k3-x100"
+            cands_low = [e["details"] for e in r_low["events"] if e.get("action") == "candidate"]
+            assert cands_low and all(d["missing"] == [] and d["predicted_ns"] > 0 for d in cands_low)
+        with base.derive({"exits": {"weft": {"options": opts_k3_high}}}) as c_high:
+            _, r_high = c_high.compile(kern_ln._root_bytes, exit="weft", explain=True)
+            assert r_high["calibration_profile"] == "k3-a100"
+            cands_high = [e["details"] for e in r_high["events"] if e.get("action") == "candidate"]
+            assert cands_high and all(
+                d["missing"] == [] and d["predicted_ns"] > 0 for d in cands_high
+            )
+            assert cands_high[0]["predicted_ns"] != cands_low[0]["predicted_ns"]
+
+        # --- Finding B: V100 `zfbfmin_zvfbfmin_zvfbfwma` omitted from `native_target()` ---
+        v100_stanzas = [
+            f"processor\t: {cid}\n"
+            f"hart\t\t: {cid}\n"
+            "isa\t\t: rv64imafdcv_zicbom_zicboz_zicbop_zihintpause_zfh_zvfh_zba_zbb_zbc_zbs_zfbfmin_zvfbfmin_zvfbfwma\n"
+            "mmu\t\t: sv48\n"
+            "mvendorid\t: 0x710\n"
+            "marchid\t\t: 0x8000000058000002\n"
+            "mimpid\t\t: 0x4c4d900\n"
+            for cid in range(8)
+        ]
+        v100_records = cpu_prof.parse_cpuinfo("\n".join(v100_stanzas))
+        v100_scope = tuple(range(8))
+        # Mock `weft_compiler.native_target()` (`riscv_hwprobe`) omitting BF16 extensions:
+        v100_facts = {
+            "cpus": list(v100_scope),
+            "target": {
+                "arch": "riscv64",
+                "march": "rv64gcv_zfh_zvfh_zba_zbb_zbc_zbs",
+                "abi": "lp64d",
+                "vlen_bits": 256,
+            },
+            "execution_isa_extensions": [
+                "v",
+                "zfh",
+                "zvfh",
+                "zba",
+                "zbb",
+                "zbc",
+                "zbs",
+                "zifencei",
+                "zicbop",
+            ],
+            "native_matrix_extensions": {},
+            "data_cache": None,
+        }
+        discovered = weft_tgt._discover_weft_scope_from_facts(
+            v100_scope, v100_facts, cpuinfo_records=v100_records
+        )
+        v100_cpu_target = discovered[0]
+        v100_rv_profile = discovered[1]
+        assert v100_rv_profile == "rvv-v100"
+        assert "_zfbfmin" in v100_cpu_target.march
+        assert "_zvfbfmin" in v100_cpu_target.march
+        assert "_zvfbfwma" in v100_cpu_target.march
+
+        v100_opts = weft_tgt.build_target_options_from_discovery(
+            v100_scope,
+            8,
+            discovered,
+            l1_override=65536,
+            l2_override=1048576,
+        )
+        assert v100_opts["calibration"] == "rvv-v100"
+        assert v100_opts["zfbfmin"] is True
+        assert v100_opts["zvfbfmin"] is True
+        assert v100_opts["zvfbfwma"] is True
+
+        # Compile BF16 contraction (`gemm_bf16_f32` catalog shape) with `v100_opts`
+        # -> selects `rvv-zvfbfwma` -> lowers + emits cleanly through `weft_compiler`!
+        k_bf16 = linear.full_reduction(128, 4096, 4096, dtype="bfloat16", acc_dtype="float32")
+        with base.derive({"exits": {"weft": {"options": v100_opts}}}) as cv100:
+            pkg_bf16, r_bf16 = cv100.compile(k_bf16._root_bytes, exit="weft", explain=True)
+            assert (
+                _selected_by_family(r_bf16)["levels/execution/cpu::contraction-engine"]
+                == "rvv-zvfbfwma"
+            )
+            bf16_ir = json.loads(pkg_bf16.decode("utf-8"))["task.weftir"]
+            assert "weft_kernel.widen" in bf16_ir
+            em_v100 = _lower_and_emit_riscv(bf16_ir, v100_cpu_target)
+            assert em_v100["intrinsic_c"]

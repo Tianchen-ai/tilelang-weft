@@ -107,7 +107,8 @@ void registerWeftContracts(Unit &unit) {
 
   // 2. Native RISC-V Zvfbfmin + Zvfbfwma BF16 widening FMA (V100).
   addPair("weft-rvv-bf16-wma", "weft-dot-rvv-bf16-wma", Reuse::Native,
-          {ScalarTypeKind::BF16}, {ScalarTypeKind::F32}, cab::kFeatZvfbfwma);
+          {ScalarTypeKind::BF16, ScalarTypeKind::F32}, {ScalarTypeKind::F32},
+          cab::kFeatZvfbfwma);
 
   // 3. SpacemiT K1 IME1 matrix contraction (cores [0..3] only).
   addPair("weft-spacemit-ime1", "weft-dot-spacemit-ime1", Reuse::Vendor,

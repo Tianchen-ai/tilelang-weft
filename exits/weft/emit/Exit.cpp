@@ -1,4 +1,5 @@
 #include "../ir/Dialect.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/JSON.h"
 #include "tilelang_weft/exits/weft/abi/WeftABI.h"
@@ -126,34 +127,102 @@ void emitTupleUnpackByTypeStr(PrintContext &c, const LocalOpView &view,
   }
 }
 
-std::string probeHostWeftCalibration() {
-#if defined(__x86_64__) || defined(_M_X64)
-  return "x86-1t";
-#elif defined(__riscv)
-  std::ifstream in("/proc/cpuinfo");
-  std::string line, model, mv, ma, isaStr;
-  while (std::getline(in, line)) {
-    auto pos = line.find(':');
-    if (pos == std::string::npos)
+struct CpuinfoStanza {
+  int procId = -1;
+  std::string model;
+  std::string mvendorid;
+  std::string marchid;
+  std::string isaStr;
+};
+
+std::string identifyRiscvCalibrationFromCpuinfo(
+    llvm::StringRef cpuinfoText, const llvm::DenseSet<int> &allowedCores) {
+  llvm::SmallVector<CpuinfoStanza, 16> stanzas;
+  CpuinfoStanza cur;
+  bool hasFields = false;
+  auto flushStanza = [&]() {
+    if (hasFields) {
+      stanzas.push_back(std::move(cur));
+      cur = CpuinfoStanza{};
+      hasFields = false;
+    }
+  };
+
+  llvm::SmallVector<llvm::StringRef, 64> lines;
+  cpuinfoText.split(lines, '\n');
+  for (llvm::StringRef rawLine : lines) {
+    llvm::StringRef trimmed = rawLine.trim();
+    if (trimmed.empty()) {
+      flushStanza();
       continue;
-    auto k = llvm::StringRef(line.data(), pos).trim();
-    auto v = llvm::StringRef(line.data() + pos + 1).trim();
-    if (k == "model name" && model.empty())
-      model = v.str();
-    else if (k == "isa" && isaStr.empty())
-      isaStr = v.str();
-    else if (k == "mvendorid" && mv.empty())
-      mv = v.str();
-    else if (k == "marchid" && ma.empty())
-      ma = v.str();
+    }
+    size_t pos = trimmed.find(':');
+    if (pos == llvm::StringRef::npos)
+      continue;
+    llvm::StringRef k = trimmed.substr(0, pos).trim();
+    llvm::StringRef v = trimmed.substr(pos + 1).trim();
+    if (k == "processor") {
+      if (hasFields && cur.procId >= 0)
+        flushStanza();
+      int pid = -1;
+      if (!v.getAsInteger(10, pid))
+        cur.procId = pid;
+      hasFields = true;
+    } else if (k == "model name") {
+      cur.model = v.str();
+      hasFields = true;
+    } else if (k == "mvendorid") {
+      cur.mvendorid = v.str();
+      hasFields = true;
+    } else if (k == "marchid") {
+      cur.marchid = v.str();
+      hasFields = true;
+    } else if (k == "isa") {
+      cur.isaStr = v.str();
+      hasFields = true;
+    }
   }
-  bool hasZvfbfmin = llvm::StringRef(isaStr).contains("zvfbfmin");
+  flushStanza();
+
+  llvm::SmallVector<const CpuinfoStanza *, 16> active;
+  if (!allowedCores.empty()) {
+    for (const auto &s : stanzas) {
+      if (s.procId >= 0 && allowedCores.contains(s.procId))
+        active.push_back(&s);
+    }
+  }
+  if (active.empty()) {
+    for (const auto &s : stanzas)
+      active.push_back(&s);
+  }
+  if (active.empty())
+    return "";
+
+  std::string model, mv, ma;
+  bool hasZvfbfmin = false;
+  bool anyIsaSeen = false;
+  bool allHaveZvfbfmin = true;
+  for (const CpuinfoStanza *s : active) {
+    if (model.empty() && !s->model.empty())
+      model = s->model;
+    if (mv.empty() && !s->mvendorid.empty())
+      mv = s->mvendorid;
+    if (ma.empty() && !s->marchid.empty())
+      ma = s->marchid;
+    if (!s->isaStr.empty()) {
+      anyIsaSeen = true;
+      if (!llvm::StringRef(s->isaStr).contains_insensitive("zvfbfmin"))
+        allHaveZvfbfmin = false;
+    }
+  }
+  hasZvfbfmin = anyIsaSeen && allHaveZvfbfmin;
+
   if (model == "Spacemit(R) X60")
     return "k1";
-  if (model == "Spacemit(R) X100" && !hasZvfbfmin)
-    return "k3-x100";
   if (model == "Spacemit(R) A100")
     return "k3-a100";
+  if (model == "Spacemit(R) X100" && !hasZvfbfmin)
+    return "k3-x100";
   std::string id = mv + "/" + ma;
   if (id == "0x5b7/0x80000000090c0d00")
     return "sg2044";
@@ -163,7 +232,32 @@ std::string probeHostWeftCalibration() {
     return "k1";
   if (id == "0x710/0x8000000041000002")
     return "k3-a100";
-  return "";
+  return hasZvfbfmin ? "rvv-v100" : "";
+}
+
+llvm::DenseSet<int> queryHostAffinitySet() {
+  llvm::DenseSet<int> out;
+#if defined(__linux__)
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+      if (CPU_ISSET(cpu, &set))
+        out.insert(cpu);
+    }
+  }
+#endif
+  return out;
+}
+
+std::string probeHostWeftCalibration() {
+#if defined(__x86_64__) || defined(_M_X64)
+  return "x86-1t";
+#elif defined(__riscv)
+  std::ifstream in("/proc/cpuinfo");
+  std::string text((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  return identifyRiscvCalibrationFromCpuinfo(text, queryHostAffinitySet());
 #else
   return "";
 #endif
@@ -206,6 +300,7 @@ llvm::Expected<TargetProfile> capabilities(const llvm::json::Object &options) {
     p.services.calibrationProfile = probeHostWeftCalibration();
     auto cm = std::make_shared<tc::CpuMachine>();
 #if defined(__riscv)
+    auto activeSet = queryHostAffinitySet();
     cm->desc.isRiscv = true;
     cm->desc.vectorBits = p.services.calibrationProfile == "sg2044"    ? 128
                           : p.services.calibrationProfile == "k3-a100" ? 1024
@@ -216,7 +311,9 @@ llvm::Expected<TargetProfile> capabilities(const llvm::json::Object &options) {
     cm->desc.hasIme1 =
         (p.services.calibrationProfile == "k1") && isHostAffinityIme1Safe();
     cm->desc.hasIme2 = (p.services.calibrationProfile == "k3-a100");
-    cm->desc.workers = p.services.calibrationProfile == "k1" ? 4 : 8;
+    cm->desc.workers = !activeSet.empty()
+                           ? static_cast<int64_t>(activeSet.size())
+                           : (p.services.calibrationProfile == "k1" ? 4 : 8);
 #else
     cm->desc.isRiscv = false;
     cm->desc.vectorBits = 256;
@@ -262,6 +359,17 @@ llvm::Expected<TargetProfile> capabilities(const llvm::json::Object &options) {
   }
 
   std::string calStr = options.getString("calibration").value_or("").str();
+  if (calStr.empty()) {
+    if (auto ciTxt = options.getString("cpuinfo_text")) {
+      llvm::DenseSet<int> allowedCores;
+      if (const auto *arr = options.getArray("allowed_cores")) {
+        for (const auto &v : *arr)
+          if (auto iv = v.getAsInteger())
+            allowedCores.insert(static_cast<int>(*iv));
+      }
+      calStr = identifyRiscvCalibrationFromCpuinfo(*ciTxt, allowedCores);
+    }
+  }
   if (calStr == "x86")
     calStr = "x86-1t";
   p.services.calibrationProfile = calStr;

@@ -535,6 +535,20 @@ LogicalResult lowerBlockToWeft(
     if (auto con = dyn_cast<tc::ContractOp>(op)) {
       std::string accCode = weftScalarFromDtypeCode(con.getAccType());
       Type accMlirTy = resolveWeftAccMlirType(b, accCode);
+      const auto *cm = target.services.get<tc::CpuMachine>();
+      bool isRiscv = cm && cm->desc.isRiscv;
+      auto widenBf16ForRiscv = [&](Value v, DenseI64ArrayAttr axes) -> Value {
+        if (!isRiscv || !accMlirTy.isF32())
+          return v;
+        if (auto rtt = dyn_cast<RankedTensorType>(v.getType())) {
+          if (rtt.getElementType().isBF16()) {
+            auto f32Rtt = RankedTensorType::get(rtt.getShape(), b.getF32Type());
+            return b.create<tw::TaskCastOp>(loc, f32Rtt, v,
+                                            b.getStringAttr("widen"), axes);
+          }
+        }
+        return v;
+      };
       std::string implId =
           resolveMaterializedContractionImpl(con, /*isDot=*/false);
       StringRef eng = con.getEngine();
@@ -542,11 +556,15 @@ LogicalResult lowerBlockToWeft(
           implId == tilelang_weft::abi::weft::kImplBrgemmF32
               ? b.getStringAttr("onednn-brgemm-f32")
               : b.getStringAttr(eng);
+      Value lhsVal =
+          widenBf16ForRiscv(map.lookup(con.getLhs()), con.getLhsAxesAttr());
+      Value rhsVal =
+          widenBf16ForRiscv(map.lookup(con.getRhs()), con.getRhsAxesAttr());
       auto nc = b.create<tw::TaskContractOp>(
-          loc, con.getType(), map.lookup(con.getLhs()),
-          map.lookup(con.getRhs()), con.getLhsAxesAttr(), con.getRhsAxesAttr(),
-          con.getOutAxesAttr(), con.getOverAttr(), b.getStringAttr(accCode),
-          TypeAttr::get(accMlirTy), engineAttr, con.getAllowSubnormalFtzAttr());
+          loc, con.getType(), lhsVal, rhsVal, con.getLhsAxesAttr(),
+          con.getRhsAxesAttr(), con.getOutAxesAttr(), con.getOverAttr(),
+          b.getStringAttr(accCode), TypeAttr::get(accMlirTy), engineAttr,
+          con.getAllowSubnormalFtzAttr());
       nc->setAttr("ci.implementation", b.getStringAttr(implId));
       if (auto sem = con->getAttr("ci.semantics"))
         nc->setAttr("ci.semantics", sem);
@@ -557,13 +575,30 @@ LogicalResult lowerBlockToWeft(
     if (auto dot = dyn_cast<tc::DotOp>(op)) {
       std::string accCode = weftScalarFromDtypeCode(dot.getAccType());
       Type accMlirTy = resolveWeftAccMlirType(b, accCode);
+      const auto *cm = target.services.get<tc::CpuMachine>();
+      bool isRiscv = cm && cm->desc.isRiscv;
+      auto widenBf16ForRiscv = [&](Value v, DenseI64ArrayAttr axes) -> Value {
+        if (!isRiscv || !accMlirTy.isF32())
+          return v;
+        if (auto rtt = dyn_cast<RankedTensorType>(v.getType())) {
+          if (rtt.getElementType().isBF16()) {
+            auto f32Rtt = RankedTensorType::get(rtt.getShape(), b.getF32Type());
+            return b.create<tw::TaskCastOp>(loc, f32Rtt, v,
+                                            b.getStringAttr("widen"), axes);
+          }
+        }
+        return v;
+      };
       std::string implId =
           resolveMaterializedContractionImpl(dot, /*isDot=*/true);
+      Value lhsVal =
+          widenBf16ForRiscv(map.lookup(dot.getLhs()), dot.getLhsAxesAttr());
+      Value rhsVal =
+          widenBf16ForRiscv(map.lookup(dot.getRhs()), dot.getRhsAxesAttr());
       auto nd = b.create<tw::TaskDotOp>(
-          loc, dot.getType(), map.lookup(dot.getLhs()),
-          map.lookup(dot.getRhs()), dot.getLhsAxesAttr(), dot.getRhsAxesAttr(),
-          dot.getOutAxesAttr(), dot.getOverAttr(), b.getStringAttr(accCode),
-          TypeAttr::get(accMlirTy), dot.getEngineAttr(),
+          loc, dot.getType(), lhsVal, rhsVal, dot.getLhsAxesAttr(),
+          dot.getRhsAxesAttr(), dot.getOutAxesAttr(), dot.getOverAttr(),
+          b.getStringAttr(accCode), TypeAttr::get(accMlirTy), dot.getEngineAttr(),
           dot.getAllowSubnormalFtzAttr());
       nd->setAttr("ci.implementation", b.getStringAttr(implId));
       if (auto sem = dot->getAttr("ci.semantics"))

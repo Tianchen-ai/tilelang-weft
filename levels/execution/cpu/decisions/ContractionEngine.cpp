@@ -48,6 +48,146 @@ bool operandHas4BitWeights(Operation *op, const tc::CohortWorkloadGeometry &geom
   return false;
 }
 
+// Enforce exact SpacemiT IME1 / IME2 hardware fragment tile & signedness laws
+// matching weft's `matchingFragment` + `supportsRISCVFragmentTile`:
+// - SpacemiT IME1 (`spacemit-ime1-i8`):
+//     activeM in {1, 4} (maxRowAtoms: 1 for M=1, 4 for M=4),
+//     nFactor = 4 (maxColumnAtoms = 4), kFactor = 8, maxProductAtoms = 4;
+//     signed i8 x signed i8 -> signed i32, K > 0 && K % 8 == 0.
+// - SpacemiT IME2 (`spacemit-ime2-i8` / `spacemit-ime2-i4`):
+//     activeM in {1, 4, 8} (maxRowAtoms: 1 for M in {1,4}, 4 for M=8),
+//     nFactor = 8 (maxColumnAtoms = 4), maxProductAtoms = 4;
+//     i8: kFactor = 16, signed i8 x signed i8 -> signed i32;
+//     i4: kFactor = 32, {si4,ui4} x {si4,ui4} -> signed i32 (or si8 x {si8,ui8}
+//         with proven 4-bit range synthesized into (si4, ui4) x ui4).
+llvm::Error verifySpacemitImeContractionLegality(
+    Operation *op, StringRef eng, const tc::CohortWorkloadGeometry &geom) {
+  if (!isa<tc::ContractOp, tc::DotOp>(op)) {
+    return llvm::createStringError(
+        eng.str() + " requires 2D ContractOp or DotOp (not MacGroupsOp)");
+  }
+  auto lSt = dyn_cast<RankedTensorType>(op->getOperand(0).getType());
+  auto rSt = dyn_cast<RankedTensorType>(op->getOperand(1).getType());
+  auto outSt = dyn_cast<RankedTensorType>(op->getResult(0).getType());
+  if (!lSt || !rSt || !outSt || !lSt.hasStaticShape() || !rSt.hasStaticShape() ||
+      !outSt.hasStaticShape() || lSt.getRank() != 2 || rSt.getRank() != 2 ||
+      outSt.getRank() != 2) {
+    return llvm::createStringError(
+        eng.str() + " requires static rank-2 operands and accumulator");
+  }
+  if (!outSt.getElementType().isSignedInteger(32)) {
+    return llvm::createStringError(
+        eng.str() + " requires signed 32-bit integer accumulator");
+  }
+
+  auto lhsAxes = op->getAttrOfType<DenseI64ArrayAttr>("lhs_axes");
+  auto rhsAxes = op->getAttrOfType<DenseI64ArrayAttr>("rhs_axes");
+  auto outAxes = op->getAttrOfType<DenseI64ArrayAttr>("out_axes");
+  auto overAxes = op->getAttrOfType<DenseI64ArrayAttr>("over");
+  if (!lhsAxes || !rhsAxes || !outAxes || !overAxes || lhsAxes.size() != 2 ||
+      rhsAxes.size() != 2 || outAxes.size() != 2 || overAxes.size() != 1) {
+    return llvm::createStringError(
+        eng.str() + " requires explicit 2D matrix axes and single K reduction axis");
+  }
+
+  int64_t mAxis = outAxes[0];
+  int64_t nAxis = outAxes[1];
+  int64_t kAxis = overAxes[0];
+  if (mAxis == nAxis || kAxis == mAxis || kAxis == nAxis) {
+    return llvm::createStringError(eng.str() + " requires distinct M, N, K axes");
+  }
+
+  auto findAxisExtent = [](RankedTensorType ty, DenseI64ArrayAttr axes,
+                           int64_t targetAxis) -> int64_t {
+    if (axes[0] == targetAxis)
+      return ty.getDimSize(0);
+    if (axes[1] == targetAxis)
+      return ty.getDimSize(1);
+    return -1;
+  };
+
+  int64_t M = findAxisExtent(lSt, lhsAxes, mAxis);
+  int64_t KLhs = findAxisExtent(lSt, lhsAxes, kAxis);
+  int64_t N = findAxisExtent(rSt, rhsAxes, nAxis);
+  int64_t KRhs = findAxisExtent(rSt, rhsAxes, kAxis);
+  if (M <= 0 || N <= 0 || KLhs <= 0 || KLhs != KRhs ||
+      outSt.getDimSize(0) != M || outSt.getDimSize(1) != N) {
+    return llvm::createStringError(
+        eng.str() + " operand/result extents do not form a valid MxNxK tile");
+  }
+  int64_t K = KLhs;
+  Type lElem = lSt.getElementType();
+  Type rElem = rSt.getElementType();
+
+  if (eng == "spacemit-ime1-i8") {
+    if (!lElem.isSignedInteger(8) || !rElem.isSignedInteger(8)) {
+      return llvm::createStringError(
+          "spacemit-ime1-i8 requires signed i8 x signed i8 operands");
+    }
+    if (K % 8 != 0) {
+      return llvm::createStringError(
+          "spacemit-ime1-i8 requires tile K divisible by 8");
+    }
+    if (N % 4 != 0 || (N / 4) > 4) {
+      return llvm::createStringError(
+          "spacemit-ime1-i8 requires tile N in {4, 8, 12, 16}");
+    }
+    int64_t cols = N / 4;
+    bool m1Legal = (M == 1) && (1 * cols <= 4);
+    bool m4Legal = (M % 4 == 0) && ((M / 4) <= 4) && (((M / 4) * cols) <= 4);
+    if (!m1Legal && !m4Legal) {
+      return llvm::createStringError(
+          "spacemit-ime1-i8 tile (M, N) exceeds 4-atom fragment register budget");
+    }
+    return llvm::Error::success();
+  }
+
+  // SpacemiT IME2 (`spacemit-ime2-i8` and `spacemit-ime2-i4`)
+  if (N % 8 != 0 || (N / 8) > 4) {
+    return llvm::createStringError(
+        eng.str() + " requires tile N in {8, 16, 24, 32}");
+  }
+  int64_t cols = N / 8;
+  bool m1Or4Legal = (M == 1 || M == 4) && (1 * cols <= 4);
+  bool m8Legal = (M % 8 == 0) && ((M / 8) <= 4) && (((M / 8) * cols) <= 4);
+  if (!m1Or4Legal && !m8Legal) {
+    return llvm::createStringError(
+        eng.str() + " tile (M, N) exceeds 4-atom IME2 fragment budget");
+  }
+
+  if (eng == "spacemit-ime2-i8") {
+    if (!lElem.isSignedInteger(8) || !rElem.isSignedInteger(8)) {
+      return llvm::createStringError(
+          "spacemit-ime2-i8 requires signed i8 x signed i8 operands");
+    }
+    if (K % 16 != 0) {
+      return llvm::createStringError(
+          "spacemit-ime2-i8 requires tile K divisible by 16");
+    }
+    return llvm::Error::success();
+  }
+
+  // `spacemit-ime2-i4`
+  if (K % 32 != 0) {
+    return llvm::createStringError(
+        "spacemit-ime2-i4 requires tile K divisible by 32");
+  }
+  bool native4Bit = lElem.isInteger(4) && rElem.isInteger(4) &&
+                    !lElem.isSignlessInteger() && !rElem.isSignlessInteger();
+  bool synthFrom8Bit = lElem.isSignedInteger(8) && rElem.isInteger(8) &&
+                       !rElem.isSignlessInteger() &&
+                       operandHas4BitWeights(op, geom);
+  if (!native4Bit && !synthFrom8Bit) {
+    return llvm::createStringError(
+        "spacemit-ime2-i4 requires 4-bit operands or signed i8 activations with proven 4-bit weights");
+  }
+  if (!native4Bit && N > 16) {
+    return llvm::createStringError(
+        "spacemit-ime2-i4 8-bit nibble-split synthesis requires tile N <= 16 to fit RVV register budget");
+  }
+  return llvm::Error::success();
+}
+
 bool isValidEngineName(StringRef eng) {
   return eng == "simd-f32-fma" || eng == "onednn-brgemm-f32" ||
          eng == "rvv-f16-fma" || eng == "bf16-widen-fma" ||
@@ -59,7 +199,9 @@ bool isValidEngineName(StringRef eng) {
 
 // Synthesize exact i8 -> (si4 high, ui4 low) nibble decomposition + zero-point
 // compensation on tc::ContractOp / tc::DotOp when spacemit-ime2-i4 is chosen
-// on 8-bit unpacked 4-bit weights.
+// on 8-bit unpacked 4-bit weights. Uses `tl::CastOp` (`"cast"` ->
+// `weft_kernel.cast` for integer truncation and `"widen"` ->
+// `weft_kernel.widen` for integer sign/zero extension).
 llvm::Error synthesizeIme2I4NibbleSplitIfNeeded(Operation *op,
                                                 RewriterBase &rewriter) {
   auto lSt = dyn_cast<RankedTensorType>(op->getOperand(0).getType());
@@ -70,7 +212,7 @@ llvm::Error synthesizeIme2I4NibbleSplitIfNeeded(Operation *op,
   // If operands are already 4-bit (e.g. IME2Weight4AffineRows), keep directly.
   if (lSt.getElementType().isInteger(4) || rSt.getElementType().isInteger(4))
     return llvm::Error::success();
-  if (!lSt.getElementType().isInteger(8) || !rSt.getElementType().isInteger(8))
+  if (!lSt.getElementType().isSignedInteger(8) || !rSt.getElementType().isInteger(8))
     return llvm::Error::success();
   if (lSt.getRank() != 2 || rSt.getRank() != 2 || outSt.getRank() != 2)
     return llvm::Error::success();
@@ -127,19 +269,17 @@ llvm::Error synthesizeIme2I4NibbleSplitIfNeeded(Operation *op,
       lhsAxes);
   auto lhsSi4Ty = RankedTensorType::get(lSt.getShape(), si4Ty);
   auto lhsUi4Ty = RankedTensorType::get(lSt.getShape(), ui4Ty);
-  Value actHigh = rewriter.create<tl::NarrowOp>(
-      loc, lhsSi4Ty, actShr, rewriter.getStringAttr("trunc"),
-      rewriter.getBoolAttr(false), lhsAxes);
-  Value actLow = rewriter.create<tl::NarrowOp>(
-      loc, lhsUi4Ty, actLow8, rewriter.getStringAttr("trunc"),
-      rewriter.getBoolAttr(false), lhsAxes);
+  Value actHigh = rewriter.create<tl::CastOp>(
+      loc, lhsSi4Ty, actShr, rewriter.getStringAttr("cast"), lhsAxes);
+  Value actLow = rewriter.create<tl::CastOp>(
+      loc, lhsUi4Ty, actLow8, rewriter.getStringAttr("cast"), lhsAxes);
 
   // 2. Shift weight by +zp if signed [-8, 7] -> ui4 [0, 15]
   Value wShifted = wgt;
   if (zp != 0) {
     auto rhs16Ty = RankedTensorType::get(rSt.getShape(), si16Ty);
     Value w16 = rewriter.create<tl::CastOp>(
-        loc, rhs16Ty, wgt, rewriter.getStringAttr("extsi"), rhsAxes);
+        loc, rhs16Ty, wgt, rewriter.getStringAttr("widen"), rhsAxes);
     Value zp16 = rewriter.create<tl::ConstOp>(
         loc, si16Ty, rewriter.getStringAttr(std::to_string(zp)));
     wShifted = rewriter.create<tl::BinaryOp>(
@@ -147,9 +287,8 @@ llvm::Error synthesizeIme2I4NibbleSplitIfNeeded(Operation *op,
         emptyAxes, rhsAxes);
   }
   auto rhsUi4Ty = RankedTensorType::get(rSt.getShape(), ui4Ty);
-  Value wUi4 = rewriter.create<tl::NarrowOp>(
-      loc, rhsUi4Ty, wShifted, rewriter.getStringAttr("trunc"),
-      rewriter.getBoolAttr(false), rhsAxes);
+  Value wUi4 = rewriter.create<tl::CastOp>(
+      loc, rhsUi4Ty, wShifted, rewriter.getStringAttr("cast"), rhsAxes);
 
   // Node-level contraction synthesis helper
   bool isDot = isa<tc::DotOp>(op);
@@ -188,13 +327,18 @@ llvm::Error synthesizeIme2I4NibbleSplitIfNeeded(Operation *op,
   if (zp != 0) {
     auto act32Ty = RankedTensorType::get(lSt.getShape(), si32Ty);
     Value act32 = rewriter.create<tl::CastOp>(
-        loc, act32Ty, act, rewriter.getStringAttr("extsi"), lhsAxes);
-    auto rowSumTy = RankedTensorType::get({lSt.getDimSize(0)}, si32Ty);
+        loc, act32Ty, act, rewriter.getStringAttr("widen"), lhsAxes);
+    int64_t redDim =
+        (lhsAxes.size() == 2 && overAxes.size() == 1 && lhsAxes[0] == overAxes[0])
+            ? 0
+            : 1;
+    int64_t mDim = 1 - redDim;
+    auto rowSumTy = RankedTensorType::get({lSt.getDimSize(mDim)}, si32Ty);
     DenseI64ArrayAttr rowAxes =
-        rewriter.getDenseI64ArrayAttr({lhsAxes.asArrayRef()[0]});
+        rewriter.getDenseI64ArrayAttr({lhsAxes.asArrayRef()[mDim]});
     Value rowSum = rewriter.create<tl::ReduceOp>(
         loc, rowSumTy, act32, rewriter.getStringAttr("add"),
-        rewriter.getI64IntegerAttr(1), lhsAxes, rowAxes);
+        rewriter.getI64IntegerAttr(redDim), lhsAxes, rowAxes);
     Value zp32 = rewriter.create<tl::ConstOp>(
         loc, si32Ty, rewriter.getStringAttr(std::to_string(zp)));
     Value corr = rewriter.create<tl::BinaryOp>(
@@ -278,17 +422,22 @@ void registerContractionEngineDecision(Unit &unit) {
           !p.features.count(std::string(cab::kFeatIme1)))
         return llvm::createStringError(
             "spacemit-ime1-i8 requires integer operands and spacemit-ime1 on cores [0..3]");
+      if (auto err = verifySpacemitImeContractionLegality(op, eng, geom))
+        return err;
     } else if (eng == "spacemit-ime2-i8") {
       if (!isa<IntegerType>(lElem) ||
           !p.features.count(std::string(cab::kFeatIme2)))
         return llvm::createStringError(
             "spacemit-ime2-i8 requires integer operands and spacemit-ime2");
+      if (auto err = verifySpacemitImeContractionLegality(op, eng, geom))
+        return err;
     } else if (eng == "spacemit-ime2-i4") {
       if (!isa<IntegerType>(lElem) ||
-          !p.features.count(std::string(cab::kFeatIme2)) ||
-          !operandHas4BitWeights(op, geom))
+          !p.features.count(std::string(cab::kFeatIme2)))
         return llvm::createStringError(
             "spacemit-ime2-i4 requires 4-bit weights and spacemit-ime2");
+      if (auto err = verifySpacemitImeContractionLegality(op, eng, geom))
+        return err;
     } else if (eng == "x86-avx-vnni") {
       if (!isa<IntegerType>(lElem) ||
           !p.features.count(std::string(cab::kFeatAvxVnni)))
@@ -382,7 +531,7 @@ void registerContractionEngineDecision(Unit &unit) {
     if (eng == "spacemit-ime2-i4" && isa<tc::ContractOp, tc::DotOp>(op)) {
       auto lSt = dyn_cast<ShapedType>(op->getOperand(0).getType());
       auto rSt = dyn_cast<ShapedType>(op->getOperand(1).getType());
-      if (lSt && rSt && lSt.getElementType().isInteger(8) &&
+      if (lSt && rSt && lSt.getElementType().isSignedInteger(8) &&
           rSt.getElementType().isInteger(8)) {
         return synthesizeIme2I4NibbleSplitIfNeeded(op, rewriter);
       }
