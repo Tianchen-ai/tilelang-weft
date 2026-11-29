@@ -1,5 +1,6 @@
 include "mlir/IR/OpBase.td"
 include "mlir/Interfaces/ControlFlowInterfaces.td"
+include "mlir/Interfaces/InferIntRangeInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
 def WeftHost_Dialect : Dialect {
@@ -9,7 +10,7 @@ def WeftHost_Dialect : Dialect {
 
 // ---------------- Dual-Region Terminal Program Container ----------------
 
-def ProgramOp : Op<WeftHost_Dialect, "program", [IsolatedFromAbove]> {
+def ProgramOp : Op<WeftHost_Dialect, "program", [IsolatedFromAbove, RecursiveMemoryEffects]> {
   let arguments = (ins StrAttr:$sym_name,
                        StrAttr:$abi_json,
                        StrAttr:$grid_json,
@@ -56,7 +57,7 @@ def DeriveDeclOp : Op<WeftHost_Dialect, "derive_decl", [Pure]> {
                        DenseI64ArrayAttr:$field_chunks);
 }
 
-def TaskKernelOp : Op<WeftHost_Dialect, "task_kernel", [IsolatedFromAbove]> {
+def TaskKernelOp : Op<WeftHost_Dialect, "task_kernel", [RecursiveMemoryEffects, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins StrAttr:$sym_name,
                        StrAttr:$source_loc,
                        ArrayAttr:$arg_names,
@@ -68,13 +69,15 @@ def TaskKernelOp : Op<WeftHost_Dialect, "task_kernel", [IsolatedFromAbove]> {
   let regions = (region SizedRegion<1>:$body);
 }
 
-def TaskLocalShapeOp : Op<WeftHost_Dialect, "task_local_shape", [Pure]> {
+def TaskLocalShapeOp : Op<WeftHost_Dialect, "task_local_shape",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins Index:$value,
                        I64Attr:$id);
   let results = (outs Index:$res);
 }
 
-def TaskCeilDivUiOp : Op<WeftHost_Dialect, "task_ceildivui", [Pure]> {
+def TaskCeilDivUiOp : Op<WeftHost_Dialect, "task_ceildivui",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins Index:$lhs,
                        Index:$rhs);
   let results = (outs Index:$res);
@@ -90,21 +93,23 @@ def TaskBindViewOp : Op<WeftHost_Dialect, "task_bind_view", [Pure]> {
   let results = (outs Index:$res);
 }
 
-def TaskLocalAllocOp : Op<WeftHost_Dialect, "task_local_alloc", [MemoryEffects<[MemAlloc]>]> {
+def TaskLocalAllocOp : Op<WeftHost_Dialect, "task_local_alloc"> {
   let arguments = (ins StrAttr:$ptr_type,
                        I64Attr:$elements,
                        I64Attr:$alignment);
-  let results = (outs Index:$res);
+  let results = (outs Res<Index, "", [MemAlloc]>:$res);
 }
 
-def TaskExtentOp : Op<WeftHost_Dialect, "task_extent", [Pure]> {
+def TaskExtentOp : Op<WeftHost_Dialect, "task_extent",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins Index:$handle,
                        StrAttr:$handle_type,
                        I64Attr:$axis);
   let results = (outs Index:$res);
 }
 
-def TaskConstOp : Op<WeftHost_Dialect, "task_const", [Pure]> {
+def TaskConstOp : Op<WeftHost_Dialect, "task_const",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins StrAttr:$lit);
   let results = (outs AnyType:$res);
 }
@@ -123,7 +128,8 @@ def TaskEmptyOp : Op<WeftHost_Dialect, "task_empty", [Pure]> {
   let results = (outs AnyRankedTensor:$res);
 }
 
-def TaskIotaOp : Op<WeftHost_Dialect, "task_iota", [Pure]> {
+def TaskIotaOp : Op<WeftHost_Dialect, "task_iota",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins I64Attr:$start,
                        I64Attr:$end,
                        I64Attr:$axis);
@@ -150,17 +156,17 @@ def TaskSubviewOp : Op<WeftHost_Dialect, "task_subview", [Pure]> {
   let results = (outs Index:$res);
 }
 
-def TaskAdmitOp : Op<WeftHost_Dialect, "task_admit", [MemoryEffects<[MemRead]>]> {
-  let arguments = (ins Index:$slice,
+def TaskAdmitOp : Op<WeftHost_Dialect, "task_admit"> {
+  let arguments = (ins Arg<Index, "", [MemRead]>:$slice,
                        StrAttr:$slice_type,
                        DenseI64ArrayAttr:$axes,
                        OptionalAttr<StrAttr>:$elem_encoding);
   let results = (outs AnyType:$res);
 }
 
-def TaskCommitOp : Op<WeftHost_Dialect, "task_commit", [MemoryEffects<[MemWrite]>]> {
+def TaskCommitOp : Op<WeftHost_Dialect, "task_commit"> {
   let arguments = (ins AnyType:$value,
-                       Index:$slice,
+                       Arg<Index, "", [MemWrite]>:$slice,
                        DenseI64ArrayAttr:$val_axes,
                        StrAttr:$slice_type,
                        OptionalAttr<StrAttr>:$cache_hint,
@@ -191,8 +197,8 @@ def TaskLookupOp : Op<WeftHost_Dialect, "task_lookup", [Pure]> {
   let results = (outs AnyType:$res);
 }
 
-def TaskPtrLoadOp : Op<WeftHost_Dialect, "task_ptr_load", [MemoryEffects<[MemRead]>]> {
-  let arguments = (ins Index:$ptr,
+def TaskPtrLoadOp : Op<WeftHost_Dialect, "task_ptr_load"> {
+  let arguments = (ins Arg<Index, "", [MemRead]>:$ptr,
                        AnyType:$offsets,
                        AnyType:$mask,
                        AnyType:$other,
@@ -201,8 +207,8 @@ def TaskPtrLoadOp : Op<WeftHost_Dialect, "task_ptr_load", [MemoryEffects<[MemRea
   let results = (outs AnyType:$res);
 }
 
-def TaskPtrStoreOp : Op<WeftHost_Dialect, "task_ptr_store", [MemoryEffects<[MemWrite]>]> {
-  let arguments = (ins Index:$ptr,
+def TaskPtrStoreOp : Op<WeftHost_Dialect, "task_ptr_store"> {
+  let arguments = (ins Arg<Index, "", [MemWrite]>:$ptr,
                        AnyType:$offsets,
                        AnyType:$mask,
                        AnyType:$value,
@@ -210,8 +216,8 @@ def TaskPtrStoreOp : Op<WeftHost_Dialect, "task_ptr_store", [MemoryEffects<[MemW
                        DenseI64ArrayAttr:$axes);
 }
 
-def TaskPtrAtomicOp : Op<WeftHost_Dialect, "task_ptr_atomic", [MemoryEffects<[MemRead, MemWrite]>]> {
-  let arguments = (ins Index:$ptr,
+def TaskPtrAtomicOp : Op<WeftHost_Dialect, "task_ptr_atomic"> {
+  let arguments = (ins Arg<Index, "", [MemRead, MemWrite]>:$ptr,
                        AnyType:$offsets,
                        AnyType:$mask,
                        AnyType:$value,
@@ -361,12 +367,13 @@ def TaskDotOp : Op<WeftHost_Dialect, "task_dot", [Pure]> {
                        DenseI64ArrayAttr:$out_axes,
                        DenseI64ArrayAttr:$over,
                        StrAttr:$acc_type,
+                       TypeAttr:$accumulator_type,
                        StrAttr:$engine,
                        BoolAttr:$allow_subnormal_ftz);
   let results = (outs AnyType:$res);
 }
 
-def TaskForOp : Op<WeftHost_Dialect, "task_for"> {
+def TaskForOp : Op<WeftHost_Dialect, "task_for", [RecursiveMemoryEffects, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins Index:$lb,
                        Index:$ub,
                        Index:$step,
@@ -379,7 +386,7 @@ def TaskForOp : Op<WeftHost_Dialect, "task_for"> {
   let regions = (region SizedRegion<1>:$body);
 }
 
-def TaskIfOp : Op<WeftHost_Dialect, "task_if"> {
+def TaskIfOp : Op<WeftHost_Dialect, "task_if", [RecursiveMemoryEffects]> {
   let arguments = (ins I1:$cond,
                        ArrayAttr:$res_axes,
                        ArrayAttr:$res_encodings);
@@ -403,7 +410,7 @@ def TaskDomainOp : Op<WeftHost_Dialect, "task_domain", [Pure]> {
   let results = (outs Index:$res);
 }
 
-def TaskLevelOp : Op<WeftHost_Dialect, "task_level"> {
+def TaskLevelOp : Op<WeftHost_Dialect, "task_level", [RecursiveMemoryEffects, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins Index:$domain,
                        Variadic<AnyType>:$carried,
                        StrAttr:$domain_type,
@@ -432,7 +439,7 @@ def TaskHandoffOp : Op<WeftHost_Dialect, "task_handoff", [Pure, ReturnLike, Term
                        ArrayAttr:$val_encodings);
 }
 
-def TaskScanOp : Op<WeftHost_Dialect, "task_scan", [Pure]> {
+def TaskScanOp : Op<WeftHost_Dialect, "task_scan", [Pure, RecursiveMemoryEffects]> {
   let arguments = (ins Variadic<AnyRankedTensor>:$inputs,
                        I64Attr:$axis,
                        BoolAttr:$reverse,
@@ -445,7 +452,7 @@ def TaskScanYieldOp : Op<WeftHost_Dialect, "task_scan_yield", [Pure, ReturnLike,
   let arguments = (ins Variadic<AnyType>:$values);
 }
 
-def TaskReduceRegionOp : Op<WeftHost_Dialect, "task_reduce_region", [Pure]> {
+def TaskReduceRegionOp : Op<WeftHost_Dialect, "task_reduce_region", [Pure, RecursiveMemoryEffects]> {
   let arguments = (ins Variadic<AnyRankedTensor>:$inputs,
                        I64Attr:$axis,
                        ArrayAttr:$in_axes,
@@ -458,7 +465,7 @@ def TaskReduceYieldOp : Op<WeftHost_Dialect, "task_reduce_yield", [Pure, ReturnL
   let arguments = (ins Variadic<AnyType>:$values);
 }
 
-def TaskHelperOp : Op<WeftHost_Dialect, "task_helper"> {
+def TaskHelperOp : Op<WeftHost_Dialect, "task_helper", [RecursiveMemoryEffects]> {
   let arguments = (ins StrAttr:$name,
                        BoolAttr:$noinline,
                        ArrayAttr:$res_types_str);
@@ -477,9 +484,10 @@ def TaskEndOp : Op<WeftHost_Dialect, "task_end", [Pure, ReturnLike, Terminator]>
 
 // ---------------- Region 1 ("host.c") Terminal Ops ----------------
 
-def HostEntryOp : Op<WeftHost_Dialect, "host_entry", [IsolatedFromAbove]> {
+def HostEntryOp : Op<WeftHost_Dialect, "host_entry", [IsolatedFromAbove, RecursiveMemoryEffects]> {
   let arguments = (ins StrAttr:$sym_name,
-                       I64Attr:$arena_bytes);
+                       I64Attr:$arena_bytes,
+                       I64Attr:$private_stack_limit);
   let regions = (region SizedRegion<1>:$body);
 }
 
@@ -491,7 +499,11 @@ def HostDispatchGridOp : Op<WeftHost_Dialect, "host_dispatch_grid"> {
                        I64Attr:$pid_count,
                        I64Attr:$num_shape_syms,
                        I64Attr:$num_stride_vals,
-                       I64Attr:$default_threads);
+                       I64Attr:$default_threads,
+                       I64Attr:$default_grain,
+                       I64Attr:$addr_bits,
+                       DenseI64ArrayAttr:$row_grains,
+                       DenseI64ArrayAttr:$row_threads);
 }
 
 def HostEndOp : Op<WeftHost_Dialect, "host_end", [Pure, ReturnLike, Terminator]> {}

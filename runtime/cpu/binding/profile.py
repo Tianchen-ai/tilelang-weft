@@ -71,9 +71,7 @@ def bind_execution_cpus(cpus: list[int] | set[int] | tuple[int, ...]) -> tuple[i
             if not (selected <= current):
                 ai_proc.write_text(str(os.getpid()), encoding="utf-8")
 
-    from weft_core.cpu import bind_cpus as weft_bind_cpus
-
-    weft_bind_cpus(selected)
+    os.sched_setaffinity(0, selected)
     return tuple(sorted(os.sched_getaffinity(0)))
 
 
@@ -128,7 +126,7 @@ def calibration_profile(
     if not (1 <= workers <= len(scope)):
         return ""
     if arch == "x86_64":
-        return "x86-1t" if workers == 1 else "x86"
+        return "x86-1t"
     if arch == "riscv64":
         return identify_riscv_profile(scope, has_zvfbfmin)
     return ""

@@ -1,88 +1,388 @@
 {
-  "version": "1",
+  "version": "2.0.0",
   "facts": {
-    "vector": {
-      "value": 3.80,
-      "unit": "FLOP/ns",
+    "l1d_bytes": {
+      "value": 65536,
+      "unit": "B",
       "source": {
-        "device": "0x5b7/0x80000000090c0d00",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
-        "conditions": "Sophgo SG2044 homogeneous cores [0..7], FP32 RVV FMA microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/vector",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/l1d_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "l2_bytes": {
+      "value": 2097152,
+      "unit": "B",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/l2_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "llc_bytes": {
+      "value": 67108864,
+      "unit": "B",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/llc_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "cache_line_bytes": {
+      "value": 64,
+      "unit": "B",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/cache_line_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "vlen_bits": {
+      "value": 128,
+      "unit": "1",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/vector/vlen_bits",
+        "error": "exact architectural vector register width"
+      }
+    },
+    "vector_bits": {
+      "value": 128,
+      "unit": "1",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/vector/vector_bits",
+        "error": "exact architectural vector register width"
+      }
+    },
+    "vector_registers": {
+      "value": 32,
+      "unit": "1",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/vector/vector_registers",
+        "error": "exact architectural vector register count"
+      }
+    },
+    "homogeneous_cores": {
+      "value": 8,
+      "unit": "1",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/topology/homogeneous_cores",
+        "error": "exact homogeneous worker pool count"
       }
     },
     "read_1_private_bw": {
-      "value": 28.0,
+      "value": 36.3949657,
       "unit": "B/ns",
       "source": {
-        "device": "0x5b7/0x80000000090c0d00",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
-        "conditions": "SG2044 L1D streaming read microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/read_1_private_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_private_bw",
+        "error": "rel_mad=0.08%, rel_iqr=0.15%, range=[36.0025, 36.4256], iters=62271, n=9"
+      }
+    },
+    "write_1_private_bw": {
+      "value": 16.4071576,
+      "unit": "B/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_private_bw",
+        "error": "rel_mad=6.41%, rel_iqr=16.11%, range=[11.0796, 18.3504], iters=30253, n=9"
       }
     },
     "read_1_mid_bw": {
-      "value": 16.0,
+      "value": 19.0931222,
       "unit": "B/ns",
       "source": {
-        "device": "0x5b7/0x80000000090c0d00",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
-        "conditions": "SG2044 L2 streaming read microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/read_1_mid_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_mid_bw",
+        "error": "rel_mad=0.05%, rel_iqr=0.12%, range=[18.9979, 19.1129], iters=1024, n=9"
+      }
+    },
+    "write_1_mid_bw": {
+      "value": 11.5353222,
+      "unit": "B/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_mid_bw",
+        "error": "rel_mad=9.47%, rel_iqr=26.57%, range=[6.56089, 13.5701], iters=1024, n=9"
+      }
+    },
+    "panel_pack_bw": {
+      "value": 4.57222542,
+      "unit": "B/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/panel_pack_bw",
+        "error": "rel_mad=0.19%, rel_iqr=0.44%, range=[4.55056, 4.58569], iters=82, n=9"
+      }
+    },
+    "read_1_shared_bw": {
+      "value": 6.12666555,
+      "unit": "B/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_shared_bw",
+        "error": "rel_mad=0.09%, rel_iqr=0.17%, range=[6.08075, 6.13698], iters=1, n=9"
+      }
+    },
+    "write_1_shared_bw": {
+      "value": 2.84543473,
+      "unit": "B/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_shared_bw",
+        "error": "rel_mad=0.06%, rel_iqr=0.10%, range=[2.84228, 2.84826], iters=1, n=9"
+      }
+    },
+    "f32_fma_ops_per_ns": {
+      "value": 41.5455975,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/f32_fma_ops_per_ns",
+        "error": "rel_mad=0.10%, rel_iqr=0.21%, range=[41.4486, 41.5897], iters=9098567, n=9"
+      }
+    },
+    "f16_fma_ops_per_ns": {
+      "value": 83.0639086,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/f16_fma_ops_per_ns",
+        "error": "rel_mad=0.08%, rel_iqr=0.15%, range=[82.6109, 83.1764], iters=9098804, n=9"
+      }
+    },
+    "bf16_dot_ops_per_ns": {
+      "value": 16.7669721,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/bf16_dot_ops_per_ns",
+        "error": "rel_mad=0.81%, rel_iqr=1.61%, range=[16.6197, 16.9841], iters=7279142, n=9"
+      }
+    },
+    "i8_widening_mac_ops_per_ns": {
+      "value": 83.088615,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/i8_widening_mac_ops_per_ns",
+        "error": "rel_mad=0.07%, rel_iqr=0.12%, range=[82.849, 83.1766], iters=9099018, n=9"
+      }
+    },
+    "alu_bitextract_ops_per_ns": {
+      "value": 36.9243052,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/alu_bitextract_ops_per_ns",
+        "error": "rel_mad=3.00%, rel_iqr=5.16%, range=[35.5677, 38.412], iters=2911866, n=9"
+      }
+    },
+    "vrgather_lmul1_ns": {
+      "value": 1.1546123,
+      "unit": "ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul1_ns",
+        "error": "rel_mad=0.04%, rel_iqr=0.05%, range=[1.15416, 1.15795], iters=3032861, n=9"
+      }
+    },
+    "vrgather_lmul2_ns": {
+      "value": 1.54035984,
+      "unit": "ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul2_ns",
+        "error": "rel_mad=0.04%, rel_iqr=0.08%, range=[1.5395, 1.54557], iters=2274755, n=9"
+      }
+    },
+    "vrgather_lmul4_ns": {
+      "value": 3.07956753,
+      "unit": "ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul4_ns",
+        "error": "rel_mad=0.05%, rel_iqr=0.20%, range=[3.07797, 3.08517], iters=1137350, n=9"
+      }
+    },
+    "vrgather_lmul8_ns": {
+      "value": 12.3183432,
+      "unit": "ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul8_ns",
+        "error": "rel_mad=0.02%, rel_iqr=0.04%, range=[12.3115, 12.3301], iters=284348, n=9"
+      }
+    },
+    "l1_indexed_load_ns": {
+      "value": 1.92448168,
+      "unit": "ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/l1_indexed_load_ns",
+        "error": "rel_mad=0.03%, rel_iqr=0.13%, range=[1.92392, 1.94658], iters=454278, n=9"
+      }
+    },
+    "read_mt_shared_bw": {
+      "value": 10.4877,
+      "unit": "B/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_mt_shared_bw",
+        "error": "rel_mad=0.14%, rel_iqr=0.21%, range=[10.4135, 10.5409], iters=2, n=9"
+      }
+    },
+    "write_mt_shared_bw": {
+      "value": 22.4329789,
+      "unit": "B/ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_mt_shared_bw",
+        "error": "rel_mad=0.04%, rel_iqr=0.06%, range=[22.3821, 22.48], iters=4, n=9"
+      }
+    },
+    "barrier_dispatch_ns": {
+      "value": 4512.88915,
+      "unit": "ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/barrier_dispatch_ns",
+        "error": "rel_mad=0.29%, rel_iqr=0.54%, range=[4474.53, 4543.02], iters=6279, n=9"
+      }
+    },
+    "omp_barrier_ns": {
+      "value": 1377.04911,
+      "unit": "ns",
+      "source": {
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/omp_barrier_ns",
+        "error": "rel_mad=0.14%, rel_iqr=0.44%, range=[1375.14, 1396.94], iters=20323, n=9"
       }
     },
     "read_1_dram_bw": {
-      "value": 6.5,
+      "value": 6.12666555,
       "unit": "B/ns",
       "source": {
-        "device": "0x5b7/0x80000000090c0d00",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
-        "conditions": "SG2044 DRAM streaming read microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/read_1_dram_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_shared_bw",
+        "error": "rel_mad=0.09%, rel_iqr=0.17%, range=[6.08075, 6.13698], iters=1, n=9"
       }
     },
     "write_1_dram_bw": {
-      "value": 5.2,
+      "value": 2.84543473,
       "unit": "B/ns",
       "source": {
-        "device": "0x5b7/0x80000000090c0d00",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
-        "conditions": "SG2044 DRAM streaming write microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/write_1_dram_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_shared_bw",
+        "error": "rel_mad=0.06%, rel_iqr=0.10%, range=[2.84228, 2.84826], iters=1, n=9"
       }
     },
-    "launch": {
-      "value": 3600.0,
+    "rvv_vrgather_lmul_ns": {
+      "value": 1.1546123,
       "unit": "ns",
       "source": {
-        "device": "0x5b7/0x80000000090c0d00",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
-        "conditions": "SG2044 C ABI launch microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/launch",
-        "error": "median of 8 runs, rel_iqr < 0.08"
-      }
-    },
-    "sync": {
-      "value": 850.0,
-      "unit": "ns",
-      "source": {
-        "device": "0x5b7/0x80000000090c0d00",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause (VLEN=128)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=128",
-        "conditions": "SG2044 OpenMP barrier microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/sync",
-        "error": "median of 8 runs, rel_iqr < 0.08"
+        "device": "Sophgo SG2044 (0x5b7/0x80000000090c0d00)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=128)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=192 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul1_ns",
+        "error": "rel_mad=0.04%, rel_iqr=0.05%, range=[1.15416, 1.15795], iters=3032861, n=9"
       }
     }
   }

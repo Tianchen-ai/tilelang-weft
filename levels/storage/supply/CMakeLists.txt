@@ -3,7 +3,13 @@ compilerinfra_target(tile levels/algorithm/tile)
 compilerinfra_unit(SOURCES
   ir/Dialect.cpp
   lowering/Boundaries.cpp
-  LINK_LIBRARIES ${cpu} ${tile}
+  decisions/PanelResidency.cpp
+  decisions/SoftwarePipeline.cpp
+  decisions/VectorSchedule.cpp
+  cost/PanelResidencyCost.cpp
+  cost/SoftwarePipelineCost.cpp
+  cost/VectorScheduleCost.cpp
+  LINK_LIBRARIES ${cpu} ${tile} MLIRAnalysis
   TABLEGEN
   "ir/Supply.td Dialect.h.inc -gen-dialect-decls -dialect=tl_supply"
   "ir/Supply.td Dialect.cpp.inc -gen-dialect-defs -dialect=tl_supply"

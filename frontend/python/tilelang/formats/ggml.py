@@ -1,9 +1,8 @@
-"""All 28 GGML storage schemas (24 weight + 4 auxiliary) from `weft_core.formats.ggml`."""
+"""All 28 GGML storage schemas (24 weight + 4 auxiliary) declarative catalog."""
 
 from __future__ import annotations
 
-from weft_core.formats.ggml import CATALOG
-
+from .._schema import GGML_CATALOG as CATALOG
 from ..encoding import EncodingDefinition
 
 ENCODINGS: dict[str, EncodingDefinition] = {

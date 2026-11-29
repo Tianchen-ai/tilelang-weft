@@ -9,6 +9,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import textwrap
 import threading
@@ -26,12 +27,23 @@ from .language import (
 
 
 def library_path(library: str | Path | None = None) -> Path:
-    """Resolve the installed or built `libtilelang_weft.so` shared library."""
+    """Resolve the installed or built `libtilelang_weft.so` shared library.
+
+    Preserves the logical `libtilelang_weft.so` filename rather than dereferencing
+    CMake `.build-tmp` symlinks so `compilerinfra-dev` discovers the adjacent
+    `libtilelang_weft.so.python` runtime sidecar.
+    """
     if library is not None:
-        return Path(library).resolve(strict=True)
+        p = Path(os.path.abspath(library))
+        if not p.is_file():
+            raise FileNotFoundError(f"library not found: {library}")
+        return p
     env_override = os.environ.get("TILELANG_WEFT_LIBRARY", "").strip()
     if env_override:
-        return Path(env_override).resolve(strict=True)
+        p = Path(os.path.abspath(env_override))
+        if not p.is_file():
+            raise FileNotFoundError(f"TILELANG_WEFT_LIBRARY not found: {env_override}")
+        return p
 
     pkg_dir = Path(__file__).resolve().parent
     candidates = [
@@ -42,7 +54,7 @@ def library_path(library: str | Path | None = None) -> Path:
     ]
     for cand in candidates:
         if cand.is_file():
-            return cand.resolve(strict=True)
+            return Path(os.path.abspath(cand))
     raise FileNotFoundError(
         "libtilelang_weft.so not found in package, .install/lib, or sys.prefix/lib; "
         "build/install tilelang-weft or set TILELANG_WEFT_LIBRARY"
@@ -130,6 +142,8 @@ class JITKernel:
         self._lock = threading.RLock()
         # Import AST -> Root MLIR eagerly so authoring errors surface immediately on factory invocation!
         self._root_bytes: bytes = self._compiler.root_ir(self.prim_func.to_json_bytes())
+        m_thr = re.search(rb"cpu_num_threads\s*=\s*(-?\d+)\s*:\s*i64", self._root_bytes)
+        self._decl_threads: int = int(m_thr.group(1)) if m_thr else 0
         self._artifacts: dict[tuple[tuple[int, ...], int], Any] = {}
         self._last_artifact: Any = None
 
@@ -148,19 +162,19 @@ class JITKernel:
 
     def _compile_for_scope(self, requested_threads: int = 0) -> tuple[Any, tuple[tuple[int, ...], int]]:
         with self._lock:
-            key = self._target_rt.profile(requested_threads)
+            eff_req = (
+                requested_threads
+                if requested_threads > 0
+                else (self._decl_threads if self._decl_threads > 0 else 0)
+            )
+            key = self._target_rt.profile(eff_req)
             art = self._artifacts.get(key)
             if art is None:
                 opts = dict(self._target_rt.options(key), **self.math_options)
                 with self._compiler.derive({"exits": {self.exit_name: {"options": opts}}}) as derived:
                     emitted, receipt = derived.compile_runtime(self._root_bytes, exit=self.exit_name)
                 pkg = json.loads(emitted.decode("utf-8"))
-                decl_threads = int(pkg.get("cpu_num_threads", 0))
-                if decl_threads > 0 and requested_threads == 0:
-                    eff_key = self._target_rt.profile(decl_threads)
-                else:
-                    eff_key = key
-                art = self._target_rt.materialize(pkg, eff_key)
+                art = self._target_rt.materialize(pkg, key)
                 art.emitted = emitted
                 art.receipt = receipt
                 self._artifacts[key] = art
@@ -176,7 +190,7 @@ class JITKernel:
         return art.target_source
 
     def export_native(self, directory: str | Path) -> Path:
-        """Compile (if needed) and export a standalone `weft_core.artifact.NativeArtifact` directory."""
+        """Compile (if needed) and export a standalone NativeArtifact directory."""
         art, _ = self._compile_for_scope()
         return art.export_native(directory)
 

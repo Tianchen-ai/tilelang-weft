@@ -7,7 +7,7 @@ def Supply_Dialect : Dialect {
   let cppNamespace = "::tilelang_weft::supply";
 }
 
-def ProgramOp : Op<Supply_Dialect, "program", [IsolatedFromAbove]> {
+def ProgramOp : Op<Supply_Dialect, "program", [IsolatedFromAbove, RecursiveMemoryEffects]> {
   let arguments = (ins StrAttr:$sym_name,
                        StrAttr:$source_loc,
                        StrAttr:$abi_json,

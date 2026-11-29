@@ -1,88 +1,388 @@
 {
-  "version": "1",
+  "version": "2.0.0",
   "facts": {
-    "vector": {
-      "value": 6.10,
-      "unit": "FLOP/ns",
+    "l1d_bytes": {
+      "value": 65536,
+      "unit": "B",
       "source": {
-        "device": "Spacemit(R) X100",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba (VLEN=256, hasZvfbfmin=false)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
-        "conditions": "SpacemiT K3 X100 homogeneous cores [0..7], FP32 RVV FMA microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/vector",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/l1d_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "l2_bytes": {
+      "value": 4194304,
+      "unit": "B",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/l2_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "llc_bytes": {
+      "value": 4194304,
+      "unit": "B",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/llc_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "cache_line_bytes": {
+      "value": 64,
+      "unit": "B",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/cache_line_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "vlen_bits": {
+      "value": 256,
+      "unit": "1",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/vector/vlen_bits",
+        "error": "exact architectural vector register width"
+      }
+    },
+    "vector_bits": {
+      "value": 256,
+      "unit": "1",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/vector/vector_bits",
+        "error": "exact architectural vector register width"
+      }
+    },
+    "vector_registers": {
+      "value": 32,
+      "unit": "1",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/vector/vector_registers",
+        "error": "exact architectural vector register count"
+      }
+    },
+    "homogeneous_cores": {
+      "value": 8,
+      "unit": "1",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/topology/homogeneous_cores",
+        "error": "exact homogeneous worker pool count"
       }
     },
     "read_1_private_bw": {
-      "value": 42.0,
+      "value": 13.7804737,
       "unit": "B/ns",
       "source": {
-        "device": "Spacemit(R) X100",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba (VLEN=256, hasZvfbfmin=false)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
-        "conditions": "SpacemiT K3 X100 L1D streaming read microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/read_1_private_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_private_bw",
+        "error": "rel_mad=0.07%, rel_iqr=0.18%, range=[13.6613, 13.8209], iters=23560, n=9"
+      }
+    },
+    "write_1_private_bw": {
+      "value": 11.9953221,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_private_bw",
+        "error": "rel_mad=1.56%, rel_iqr=3.95%, range=[11.3919, 12.2792], iters=21637, n=9"
       }
     },
     "read_1_mid_bw": {
-      "value": 24.0,
+      "value": 6.9704959,
       "unit": "B/ns",
       "source": {
-        "device": "Spacemit(R) X100",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba (VLEN=256, hasZvfbfmin=false)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
-        "conditions": "SpacemiT K3 X100 L2 streaming read microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/read_1_mid_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_mid_bw",
+        "error": "rel_mad=0.16%, rel_iqr=0.25%, range=[6.83498, 6.9819], iters=363, n=9"
+      }
+    },
+    "write_1_mid_bw": {
+      "value": 8.50947922,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_mid_bw",
+        "error": "rel_mad=0.44%, rel_iqr=1.08%, range=[8.41053, 8.55603], iters=463, n=9"
+      }
+    },
+    "panel_pack_bw": {
+      "value": 9.74085305,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/panel_pack_bw",
+        "error": "rel_mad=0.17%, rel_iqr=0.30%, range=[9.70558, 9.7667], iters=167, n=9"
+      }
+    },
+    "read_1_shared_bw": {
+      "value": 2.59276076,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_shared_bw",
+        "error": "rel_mad=2.73%, rel_iqr=4.61%, range=[2.52188, 2.70939], iters=1, n=9"
+      }
+    },
+    "write_1_shared_bw": {
+      "value": 6.55518139,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_shared_bw",
+        "error": "rel_mad=0.36%, rel_iqr=0.39%, range=[6.50105, 6.58602], iters=2, n=9"
+      }
+    },
+    "f32_fma_ops_per_ns": {
+      "value": 13.0550797,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/f32_fma_ops_per_ns",
+        "error": "rel_mad=0.10%, rel_iqr=0.22%, range=[13.0016, 13.0755], iters=1430062, n=9"
+      }
+    },
+    "f16_fma_ops_per_ns": {
+      "value": 26.0825618,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/f16_fma_ops_per_ns",
+        "error": "rel_mad=0.04%, rel_iqr=0.08%, range=[25.8665, 26.1207], iters=1416153, n=9"
+      }
+    },
+    "bf16_dot_ops_per_ns": {
+      "value": 5.80053011,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/bf16_dot_ops_per_ns",
+        "error": "rel_mad=0.10%, rel_iqr=0.21%, range=[5.78657, 5.8089], iters=1264895, n=9"
+      }
+    },
+    "i8_widening_mac_ops_per_ns": {
+      "value": 26.1029961,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/i8_widening_mac_ops_per_ns",
+        "error": "rel_mad=0.11%, rel_iqr=0.15%, range=[26.0292, 26.1342], iters=1427178, n=9"
+      }
+    },
+    "alu_bitextract_ops_per_ns": {
+      "value": 22.3476579,
+      "unit": "ops/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/alu_bitextract_ops_per_ns",
+        "error": "rel_mad=0.13%, rel_iqr=0.21%, range=[22.2275, 22.4067], iters=813587, n=9"
+      }
+    },
+    "vrgather_lmul1_ns": {
+      "value": 3.68180044,
+      "unit": "ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul1_ns",
+        "error": "rel_mad=0.12%, rel_iqr=0.29%, range=[3.6756, 3.71681], iters=955622, n=9"
+      }
+    },
+    "vrgather_lmul2_ns": {
+      "value": 9.8064113,
+      "unit": "ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul2_ns",
+        "error": "rel_mad=0.10%, rel_iqr=0.16%, range=[9.78315, 9.83479], iters=353462, n=9"
+      }
+    },
+    "vrgather_lmul4_ns": {
+      "value": 39.2052381,
+      "unit": "ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul4_ns",
+        "error": "rel_mad=0.08%, rel_iqr=0.19%, range=[39.1688, 39.2946], iters=88778, n=9"
+      }
+    },
+    "vrgather_lmul8_ns": {
+      "value": 157.09684,
+      "unit": "ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul8_ns",
+        "error": "rel_mad=0.11%, rel_iqr=0.22%, range=[156.693, 158.398], iters=32768, n=9"
+      }
+    },
+    "l1_indexed_load_ns": {
+      "value": 4.90416519,
+      "unit": "ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/l1_indexed_load_ns",
+        "error": "rel_mad=0.09%, rel_iqr=0.16%, range=[4.89576, 4.92973], iters=178733, n=9"
+      }
+    },
+    "read_mt_shared_bw": {
+      "value": 9.64231737,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_mt_shared_bw",
+        "error": "rel_mad=0.66%, rel_iqr=1.20%, range=[9.41558, 9.75506], iters=1, n=9"
+      }
+    },
+    "write_mt_shared_bw": {
+      "value": 6.21941009,
+      "unit": "B/ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_mt_shared_bw",
+        "error": "rel_mad=32.21%, rel_iqr=52.29%, range=[4.21598, 8.90231], iters=3, n=9"
+      }
+    },
+    "barrier_dispatch_ns": {
+      "value": 11806.5087,
+      "unit": "ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/barrier_dispatch_ns",
+        "error": "rel_mad=0.83%, rel_iqr=2.20%, range=[11424.2, 11904.9], iters=2412, n=9"
+      }
+    },
+    "omp_barrier_ns": {
+      "value": 3147.6034,
+      "unit": "ns",
+      "source": {
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/omp_barrier_ns",
+        "error": "rel_mad=1.93%, rel_iqr=7.84%, range=[3059.88, 4327.84], iters=8830, n=9"
       }
     },
     "read_1_dram_bw": {
-      "value": 9.2,
+      "value": 2.59276076,
       "unit": "B/ns",
       "source": {
-        "device": "Spacemit(R) X100",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba (VLEN=256, hasZvfbfmin=false)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
-        "conditions": "SpacemiT K3 X100 DRAM streaming read microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/read_1_dram_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_shared_bw",
+        "error": "rel_mad=2.73%, rel_iqr=4.61%, range=[2.52188, 2.70939], iters=1, n=9"
       }
     },
     "write_1_dram_bw": {
-      "value": 8.4,
+      "value": 6.55518139,
       "unit": "B/ns",
       "source": {
-        "device": "Spacemit(R) X100",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba (VLEN=256, hasZvfbfmin=false)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
-        "conditions": "SpacemiT K3 X100 DRAM streaming write microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/write_1_dram_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_shared_bw",
+        "error": "rel_mad=0.36%, rel_iqr=0.39%, range=[6.50105, 6.58602], iters=2, n=9"
       }
     },
-    "launch": {
-      "value": 3000.0,
+    "rvv_vrgather_lmul_ns": {
+      "value": 3.68180044,
       "unit": "ns",
       "source": {
-        "device": "Spacemit(R) X100",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba (VLEN=256, hasZvfbfmin=false)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
-        "conditions": "SpacemiT K3 X100 C ABI launch microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/launch",
-        "error": "median of 8 runs, rel_iqr < 0.08"
-      }
-    },
-    "sync": {
-      "value": 640.0,
-      "unit": "ns",
-      "source": {
-        "device": "Spacemit(R) X100",
-        "isa": "riscv64 rv64gcv_zfh_zvfh_zicbop_zihintpause_zba (VLEN=256, hasZvfbfmin=false)",
-        "toolchain": "weft-core clang 23 -O3 -mrvv-vector-bits=256",
-        "conditions": "SpacemiT K3 X100 OpenMP barrier microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/sync",
-        "error": "median of 8 runs, rel_iqr < 0.08"
+        "device": "Spacemit(R) X100 (0x710/0x8000000058000002, mimpid=0x33d8a600)",
+        "isa": "riscv64 -march=rv64gcv_zfh_zvfh_zba_zbb -mabi=lp64d (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0, 1, 2, 3, 4, 5, 6, 7] (threads=8); footprints: private=16 KiB, mid=512 KiB, shared=96 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul1_ns",
+        "error": "rel_mad=0.12%, rel_iqr=0.29%, range=[3.6756, 3.71681], iters=955622, n=9"
       }
     }
   }

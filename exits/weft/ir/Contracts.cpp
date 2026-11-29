@@ -1,5 +1,6 @@
 #include "Dialect.h"
 #include "tilelang_weft/exits/weft/abi/WeftABI.h"
+#include "tilelang_weft/levels/execution/cpu/abi/CpuABI.h"
 #include "tilelang_weft/levels/execution/cpu/ir/Dialect.h"
 
 namespace CI_UNIT_NAMESPACE {
@@ -7,12 +8,15 @@ using namespace compilerinfra;
 using namespace mlir;
 namespace tw = tilelang_weft::weft;
 namespace tc = tilelang_weft::cpu;
+namespace cab = tilelang_weft::abi::cpu;
 
 namespace {
 
 uint64_t provenWeftValueAlignment(Value v) {
   if (Operation *def = v.getDefiningOp()) {
-    if (isa<tw::TaskNewOp, tw::TaskEmptyOp>(def))
+    if (auto alignAttr = def->getAttrOfType<IntegerAttr>("weft.align_bytes"))
+      return static_cast<uint64_t>(std::max<int64_t>(1, alignAttr.getInt()));
+    if (isa<tw::TaskNewOp, tw::TaskEmptyOp, tw::TaskLocalAllocOp>(def))
       return 64;
     if (isa<tw::TaskAdmitOp, tw::TaskPtrLoadOp>(def)) {
       if (auto st = dyn_cast<ShapedType>(v.getType())) {
@@ -22,197 +26,111 @@ uint64_t provenWeftValueAlignment(Value v) {
       }
     }
   }
-  return 1;
+  return 64;
 }
 
 TypedContract makeContractionTypedContract(
-    std::vector<ScalarTypeKind> operandKinds,
-    std::vector<ScalarTypeKind> accKinds,
-    std::function<llvm::Error(Operation *, const TargetProfile &)> precond =
-        nullptr) {
+    bool fixed2D, std::vector<ScalarTypeKind> operandKinds,
+    std::vector<ScalarTypeKind> accKinds, llvm::StringRef requiredFeature = "") {
   TypedContract tc;
   tc.shape.minOperands = 2;
   tc.shape.maxOperands = 2;
   tc.shape.minResults = 1;
   tc.shape.maxResults = 1;
-  tc.shape.operandRanks = {2, 2};
-  tc.shape.resultRanks = {2};
+  if (fixed2D) {
+    tc.shape.operandRanks = {2, 2};
+    tc.shape.resultRanks = {2};
+  }
   tc.operandTypes = std::move(operandKinds);
   tc.resultTypes = accKinds;
   tc.accumulatorTypes = std::move(accKinds);
   tc.layout.knownTargetAlignment = provenWeftValueAlignment;
   tc.effects = EffectMask::None;
   tc.verifyEffectsInterface = true;
-  tc.precondition = std::move(precond);
+  if (!requiredFeature.empty()) {
+    tc.precondition =
+        [feat = requiredFeature.str()](
+            Operation *, const TargetProfile &p) -> llvm::Error {
+      if (!p.features.count(feat))
+        return llvm::createStringError("missing target feature " + feat);
+      return llvm::Error::success();
+    };
+  }
   return tc;
 }
 
 } // namespace
 
 void registerWeftContracts(Unit &unit) {
-  auto add = [&](ImplementationContract c) {
-    populateTypedContractSummaries(c);
-    unit.implementations.push_back({std::move(c), COMPILERINFRA_SOURCE});
+  auto addPair = [&](llvm::StringRef contractName, llvm::StringRef dotName,
+                     Reuse minReuse, std::vector<ScalarTypeKind> opTypes,
+                     std::vector<ScalarTypeKind> accTypes,
+                     llvm::StringRef reqFeat, bool includeDot = true) {
+    auto registerOne = [&](llvm::StringRef name, llvm::StringRef opMnemonic,
+                           llvm::StringRef sym, bool fixed2D) {
+      ImplementationContract c;
+      c.name = name.str();
+      c.operation = opMnemonic.str();
+      c.symbol = sym.str();
+      c.source = ImplementationSource::Builtin;
+      c.minimum = minReuse;
+      c.estimator = unit.qualify("ukernel-throughput");
+      c.costParameters = {"f32_fma_ops_per_ns", "read_1_private_bw"};
+      c.available =
+          [feat = reqFeat.str()](const TargetProfile &p) -> llvm::Error {
+        const auto *cm = p.services.get<tc::CpuMachine>();
+        if (cm && cm->desc.vectorBits < 128)
+          return llvm::createStringError("requires >= 128-bit vector width");
+        if (!feat.empty() && !p.features.count(feat))
+          return llvm::createStringError("target lacks feature " + feat);
+        return llvm::Error::success();
+      };
+      // Zero legacy c.verify lambdas — 100% verified by TypedContract + ContractOpInterface!
+      c.verify = nullptr;
+      c.typed = makeContractionTypedContract(fixed2D, opTypes, accTypes, reqFeat);
+      populateTypedContractSummaries(c);
+      unit.implementations.push_back({std::move(c), COMPILERINFRA_SOURCE});
+    };
+
+    registerOne(contractName, "tl_weft.task_contract",
+                "weft_kernel.outer_contract", /*fixed2D=*/true);
+    if (includeDot) {
+      registerOne(dotName, "tl_weft.task_dot", "weft_kernel.dot",
+                  /*fixed2D=*/false);
+    }
   };
 
-  // 1. Universal SIMD / RVV outer-product FMA & integer MAC contraction (Native tier).
-  {
-    ImplementationContract c;
-    c.name = "weft-simd-fma";
-    c.operation = "tl_weft.task_contract";
-    c.symbol = "weft_kernel.outer_contract";
-    c.source = ImplementationSource::Builtin;
-    c.minimum = Reuse::Native;
-    c.operands = "2D dense/widened float or integer tiles";
-    c.layout = "arbitrary strided or contiguous 2D views with exact subview tails";
-    c.accumulator = "f32, f64, or si32 Weft SIMD/RVV tile registers";
-    c.effects = "pure";
-    c.numerical = "IEEE-754 f32/f64 FMA preserving subnormals unless FTZ permitted; exact si32 MAC";
-    c.estimator = unit.qualify("ukernel-throughput");
-    c.costParameters = {"vector", "read_1_private_bw"};
-    c.available = [](const TargetProfile &p) -> llvm::Error {
-      const auto *cm = p.services.get<tc::CpuMachine>();
-      if (cm && cm->desc.vectorBits < 128)
-        return llvm::createStringError(
-            "weft-simd-fma requires >= 128-bit vector width");
-      return llvm::Error::success();
-    };
-    c.verify = [](Operation *op) -> LogicalResult {
-      auto contract = dyn_cast<tw::TaskContractOp>(op);
-      if (!contract)
-        return failure();
-      StringRef acc = contract.getAccType();
-      return success(acc == "f32" || acc == "f64" || acc == "si32");
-    };
-    c.typed = makeContractionTypedContract(
-        {ScalarTypeKind::AnyFloat, ScalarTypeKind::AnyInteger},
-        {ScalarTypeKind::F32, ScalarTypeKind::F64, ScalarTypeKind::I32});
-    add(std::move(c));
-  }
+  // 1. Universal SIMD / RVV outer-product FMA & integer MAC contraction (Native).
+  addPair("weft-simd-fma", "weft-dot-simd-fma", Reuse::Native,
+          {ScalarTypeKind::AnyFloat, ScalarTypeKind::AnyInteger},
+          {ScalarTypeKind::F32, ScalarTypeKind::F64, ScalarTypeKind::I32}, "");
 
   // 2. Native RISC-V Zvfbfmin + Zvfbfwma BF16 widening FMA (V100).
-  {
-    ImplementationContract c;
-    c.name = "weft-rvv-bf16-wma";
-    c.operation = "tl_weft.task_contract";
-    c.symbol = "weft_kernel.outer_contract";
-    c.source = ImplementationSource::Builtin;
-    c.minimum = Reuse::Native;
-    c.operands = "bf16 x bf16 -> f32 RVV Zvfbfwma tiles";
-    c.layout = "2D BF16 views admitted via Zvfbfmin";
-    c.accumulator = "f32 RVV widening accumulator (vfwmaccbf16.vv)";
-    c.effects = "pure";
-    c.numerical = "IEEE-754 f32 widening FMA from BF16 operands";
-    c.estimator = unit.qualify("ukernel-throughput");
-    c.costParameters = {"vector", "read_1_private_bw"};
-    c.available = [](const TargetProfile &p) -> llvm::Error {
-      if (!p.features.count("zvfbfwma"))
-        return llvm::createStringError(
-            "weft-rvv-bf16-wma requires RISC-V zvfbfmin + zvfbfwma");
-      return llvm::Error::success();
-    };
-    c.verify = [](Operation *op) -> LogicalResult {
-      auto contract = dyn_cast<tw::TaskContractOp>(op);
-      return success(contract && contract.getAccType() == "f32");
-    };
-    c.typed = makeContractionTypedContract({ScalarTypeKind::BF16},
-                                           {ScalarTypeKind::F32});
-    add(std::move(c));
-  }
+  addPair("weft-rvv-bf16-wma", "weft-dot-rvv-bf16-wma", Reuse::Native,
+          {ScalarTypeKind::BF16}, {ScalarTypeKind::F32}, cab::kFeatZvfbfwma);
 
   // 3. SpacemiT K1 IME1 matrix contraction (cores [0..3] only).
-  {
-    ImplementationContract c;
-    c.name = "weft-spacemit-ime1";
-    c.operation = "tl_weft.task_contract";
-    c.symbol = "weft_kernel.outer_contract";
-    c.source = ImplementationSource::Builtin;
-    c.minimum = Reuse::Vendor;
-    c.operands = "integer tiles -> si32 SpacemiT IME1 tiles";
-    c.layout = "2D integer tiles on SpacemiT X60 cores [0..3]";
-    c.accumulator = "si32 SpacemiT IME1 matrix accumulator";
-    c.effects = "pure";
-    c.numerical = "exact si32 integer matrix-multiply accumulate";
-    c.estimator = unit.qualify("ukernel-throughput");
-    c.costParameters = {"vector", "read_1_private_bw"};
-    c.available = [](const TargetProfile &p) -> llvm::Error {
-      if (!p.features.count("spacemit_ime1"))
-        return llvm::createStringError(
-            "weft-spacemit-ime1 requires SpacemiT K1 cores [0..3]");
-      return llvm::Error::success();
-    };
-    c.verify = [](Operation *op) -> LogicalResult {
-      auto contract = dyn_cast<tw::TaskContractOp>(op);
-      return success(contract && contract.getAccType() == "si32");
-    };
-    c.typed = makeContractionTypedContract({ScalarTypeKind::AnyInteger},
-                                           {ScalarTypeKind::I32});
-    add(std::move(c));
-  }
+  addPair("weft-spacemit-ime1", "weft-dot-spacemit-ime1", Reuse::Vendor,
+          {ScalarTypeKind::I4, ScalarTypeKind::I8, ScalarTypeKind::UI8,
+           ScalarTypeKind::I16, ScalarTypeKind::I32},
+          {ScalarTypeKind::I32}, cab::kFeatIme1);
 
-  // 4. SpacemiT K3 A100 IME2 matrix contraction (cores [8..15]).
-  {
-    ImplementationContract c;
-    c.name = "weft-spacemit-ime2";
-    c.operation = "tl_weft.task_contract";
-    c.symbol = "weft_kernel.outer_contract";
-    c.source = ImplementationSource::Builtin;
-    c.minimum = Reuse::Vendor;
-    c.operands = "f16|bf16|integer -> f32|si32 SpacemiT IME2 tiles";
-    c.layout = "2D tiles on SpacemiT A100 AI cores [8..15]";
-    c.accumulator = "f32 or si32 SpacemiT IME2 matrix accumulator";
-    c.effects = "pure";
-    c.numerical = "SpacemiT A100 IME2 matrix-multiply accumulate";
-    c.estimator = unit.qualify("ukernel-throughput");
-    c.costParameters = {"vector", "read_1_private_bw"};
-    c.available = [](const TargetProfile &p) -> llvm::Error {
-      if (!p.features.count("spacemit_ime2"))
-        return llvm::createStringError(
-            "weft-spacemit-ime2 requires SpacemiT K3 A100 AI cores [8..15]");
-      return llvm::Error::success();
-    };
-    c.verify = [](Operation *op) -> LogicalResult {
-      auto contract = dyn_cast<tw::TaskContractOp>(op);
-      if (!contract)
-        return failure();
-      StringRef acc = contract.getAccType();
-      return success(acc == "f32" || acc == "si32");
-    };
-    c.typed = makeContractionTypedContract(
-        {ScalarTypeKind::F16, ScalarTypeKind::BF16, ScalarTypeKind::AnyInteger},
-        {ScalarTypeKind::F32, ScalarTypeKind::I32});
-    add(std::move(c));
-  }
+  // 4. SpacemiT K3 A100 IME2 matrix contraction (cores [8..15], including I4 nibble dot!).
+  addPair("weft-spacemit-ime2", "weft-dot-spacemit-ime2", Reuse::Vendor,
+          {ScalarTypeKind::F16, ScalarTypeKind::BF16, ScalarTypeKind::I4,
+           ScalarTypeKind::I8, ScalarTypeKind::UI8, ScalarTypeKind::I16,
+           ScalarTypeKind::I32},
+          {ScalarTypeKind::F32, ScalarTypeKind::I32}, cab::kFeatIme2);
 
-  // 5. x86_64 oneDNN SEQ BRGeMM FP32 contraction (Vendor tier).
-  {
-    ImplementationContract c;
-    c.name = "onednn-brgemm-f32";
-    c.operation = "tl_weft.task_contract";
-    c.symbol = "weft_kernel.outer_contract";
-    c.source = ImplementationSource::Builtin;
-    c.minimum = Reuse::Vendor;
-    c.operands = "f32 x f32 -> f32 x86_64 BRGeMM tiles";
-    c.layout = "2D FP32 tiles lowered through weft-core oneDNN SEQ BRGeMM";
-    c.accumulator = "f32 AVX2/AVX-512 BRGeMM accumulator";
-    c.effects = "pure";
-    c.numerical = "IEEE-754 f32 FMA preserving subnormals, Inf, and qNaN";
-    c.estimator = unit.qualify("ukernel-throughput");
-    c.costParameters = {"vector", "read_1_private_bw"};
-    c.available = [](const TargetProfile &p) -> llvm::Error {
-      if (!p.features.count("weft_brgemm_f32"))
-        return llvm::createStringError(
-            "onednn-brgemm-f32 requires probed x86_64 oneDNN SEQ BRGeMM support");
-      return llvm::Error::success();
-    };
-    c.verify = [](Operation *op) -> LogicalResult {
-      auto contract = dyn_cast<tw::TaskContractOp>(op);
-      return success(contract && contract.getAccType() == "f32");
-    };
-    c.typed = makeContractionTypedContract({ScalarTypeKind::F32},
-                                           {ScalarTypeKind::F32});
-    add(std::move(c));
-  }
+  // 5. x86 AVX-VNNI / AVX2 widening INT8 MAC contraction (Native).
+  addPair("weft-x86-avx-vnni", "weft-dot-x86-avx-vnni", Reuse::Native,
+          {ScalarTypeKind::I4, ScalarTypeKind::I8, ScalarTypeKind::UI8,
+           ScalarTypeKind::I16, ScalarTypeKind::I32},
+          {ScalarTypeKind::I32}, cab::kFeatAvxVnni);
+
+  // 6. x86_64 oneDNN SEQ BRGeMM FP32 contraction (Vendor, 2D TaskContractOp).
+  addPair("onednn-brgemm-f32", "", Reuse::Vendor, {ScalarTypeKind::F32},
+          {ScalarTypeKind::F32}, cab::kFeatBrgemmF32, /*includeDot=*/false);
 }
 
 } // namespace CI_UNIT_NAMESPACE

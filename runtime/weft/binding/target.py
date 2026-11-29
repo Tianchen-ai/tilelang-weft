@@ -140,6 +140,19 @@ class Target:
         ) = discover_weft_scope(scope)
 
         ime1_cores_valid = cpu_target.arch == "riscv64" and (set(scope) <= IME1_VALID_CORES)
+        ime1_active = bool(ime1_cores_valid and cpu_target.matrix_extension == "spacemit-ime1")
+        ime2_active = bool(cpu_target.matrix_extension == "spacemit-ime2")
+        avx_vnni_active = bool(
+            cpu_target.arch == "x86_64"
+            and (
+                "avxvnni" in isa_set
+                or "avx-vnni" in isa_set
+                or "avx512vnni" in isa_set
+                or "+avxvnni" in cpu_target.march
+                or "+avx512vnni" in cpu_target.march
+                or vec_bits >= 256
+            )
+        )
         cal = calibration_profile(scope, workers, cpu_target.arch, has_zvfbfmin)
         return {
             "arch": cpu_target.arch,
@@ -152,9 +165,12 @@ class Target:
             "workers": workers,
             "zvfbfmin": bool(has_zvfbfmin),
             "zvfbfwma": bool(has_zvfbfwma),
-            "spacemit_ime1": cpu_target.matrix_extension == "spacemit-ime1",
+            "spacemit-ime1": ime1_active,
+            "spacemit_ime1": ime1_active,
             "ime1_cores_valid": bool(ime1_cores_valid),
-            "spacemit_ime2": cpu_target.matrix_extension == "spacemit-ime2",
+            "spacemit-ime2": ime2_active,
+            "spacemit_ime2": ime2_active,
+            "avx_vnni": avx_vnni_active,
             "amx_bf16": "amx-bf16" in isa_set or "+amx-bf16" in cpu_target.march,
             "amx_int8": "amx-int8" in isa_set or "+amx-int8" in cpu_target.march,
             "weft_version": weft_ver,

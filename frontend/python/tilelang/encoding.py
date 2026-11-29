@@ -8,11 +8,11 @@ import inspect
 import textwrap
 from typing import Any
 
-from weft_core import dtypes as _weft_dtypes
-from weft_core.encoding import Encoding, storage_declaration
-from weft_core.schema import (
+from ._schema import (
     ArraySpec,
+    Encoding,
     PaddingSpec,
+    SCHEMA_DTYPES,
     bit_layers,
     bitorder,
     byteorder,
@@ -21,11 +21,12 @@ from weft_core.schema import (
     lo_first,
     pack_fields,
     padding,
+    storage_declaration,
 )
 
 _DTYPE_LOOKUP: dict[str, str] = {
-    "bool": "bool_",
-    "i1": "bool_",
+    "bool": "i1",
+    "i1": "i1",
     "uint1": "u1",
     "u1": "u1",
     "ui1": "u1",
@@ -84,9 +85,9 @@ def resolve_weft_dtype(dtype: Any):
     name = getattr(dtype, "name", dtype)
     key = str(name).strip()
     attr_name = _DTYPE_LOOKUP.get(key, key)
-    if not hasattr(_weft_dtypes, attr_name):
+    if attr_name not in SCHEMA_DTYPES:
         raise ValueError(f"unsupported Encoding field dtype: {dtype!r}")
-    return getattr(_weft_dtypes, attr_name)
+    return SCHEMA_DTYPES[attr_name]
 
 
 def Field(dtype: Any, shape: tuple[int, ...] = ()) -> ArraySpec:
@@ -96,7 +97,7 @@ def Field(dtype: Any, shape: tuple[int, ...] = ()) -> ArraySpec:
 
 
 class EncodingDefinition:
-    """Declarative base storage encoding wrapping `weft_core.encoding.Encoding`."""
+    """Declarative base storage encoding wrapping `Encoding`."""
 
     schema: Encoding
     __name__: str

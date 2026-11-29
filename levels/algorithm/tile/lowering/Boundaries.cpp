@@ -69,14 +69,34 @@ struct BindTileSemanticsPass
 
     mod.walk([&](Operation *op) {
       if (isa<tl::ProgramOp>(op)) {
-        bindRef(op, tab::kDenormalSemanticAttr, "denormal");
-        bindRef(op, tab::kFpContractSemanticAttr, "fp-contract");
+        bindRef(op, tab::kDenormalSemanticAttr, "fp-denormal-mode");
+        bindRef(op, tab::kFpContractSemanticAttr, "fp-contraction");
         bindRef(op, tab::kFastMathSemanticAttr, "fast-math");
-        bindRef(op, tab::kMatrixSemanticAttr, "matrix-arithmetic");
         setDenormalMode(op, target.numerical.defaultDenormal);
       } else if (isa<tl::GemmOp, tl::DotOp>(op)) {
-        bindRef(op, tab::kFpContractSemanticAttr, "fp-contract");
-        bindRef(op, tab::kMatrixSemanticAttr, "matrix-arithmetic");
+        Type lhsElem = scalarElementOf(op->getOperand(0).getType());
+        if (isa<FloatType>(lhsElem)) {
+          bindRef(op, tab::kFpContractSemanticAttr, "fp-contraction");
+          bindRef(op, tab::kFastMathSemanticAttr, "fast-math");
+          if (auto fpAttr =
+                  op->getAttrOfType<StringAttr>(tab::kFpContractSemanticAttr);
+              fpAttr && fpAttr.getValue() == "contract" &&
+              !op->hasAttr("fastmath")) {
+            setFastMath(op, target.numerical.defaultFastMath |
+                                mlir::arith::FastMathFlags::contract);
+          }
+        } else {
+          bindRef(op, tab::kNarrowIntAccSemanticAttr,
+                  "narrow-int-accumulation");
+          bindRef(op, tab::kImeLaneSemanticAttr, "spacemit-ime-lane-contract");
+        }
+      } else if (isa<tl::MacGroupsOp>(op)) {
+        bindRef(op, tab::kNarrowIntAccSemanticAttr, "narrow-int-accumulation");
+        bindRef(op, tab::kGgmlQ8QuantSemanticAttr, "ggml-q8-quantization");
+      } else if (isa<tl::NarrowOp, tl::EncodingDeclOp>(op)) {
+        bindRef(op, tab::kGgmlQ8QuantSemanticAttr, "ggml-q8-quantization");
+      } else if (isa<tl::DeriveDeclOp>(op)) {
+        bindRef(op, tab::kImeLaneSemanticAttr, "spacemit-ime-lane-contract");
       }
     });
 
@@ -296,12 +316,15 @@ struct CanonicalizeTilePass
           op.getLoc(), op.getType(), op.getLhs(), op.getRhs(), Value{},
           op.getLhsAxesAttr(), op.getRhsAxesAttr(), op.getOutAxesAttr(),
           op.getOverAttr(), op.getAccTypeAttr(), op.getEngineAttr());
-      if (auto sem = op->getAttr("ci.semantics"))
-        pureGemm->setAttr("ci.semantics", sem);
-      if (auto fp = op->getAttr(tab::kFpContractSemanticAttr))
-        pureGemm->setAttr(tab::kFpContractSemanticAttr, fp);
-      if (auto ma = op->getAttr(tab::kMatrixSemanticAttr))
-        pureGemm->setAttr(tab::kMatrixSemanticAttr, ma);
+      for (llvm::StringRef attrName :
+           {llvm::StringRef("ci.semantics"),
+            llvm::StringRef(tab::kFpContractSemanticAttr),
+            llvm::StringRef(tab::kFastMathSemanticAttr),
+            llvm::StringRef(tab::kNarrowIntAccSemanticAttr),
+            llvm::StringRef(tab::kImeLaneSemanticAttr)}) {
+        if (auto attr = op->getAttr(attrName))
+          pureGemm->setAttr(attrName, attr);
+      }
       propagateNumericalFlags({op}, pureGemm, fallbackFm);
       auto sum = b.create<tl::BinaryOp>(
           op.getLoc(), op.getType(), op.getAcc(), pureGemm.getRes(),
@@ -370,11 +393,12 @@ LogicalResult verifyTileBoundary(ModuleOp mod, bool canonical) {
 }
 
 void registerSemantics(Unit &unit) {
+  // 1. Standard Floating-Point Semantics (governed by DenormalMode & FastMathFlags)
   unit.semantics.push_back(
       {SemanticReference{
-           "denormal",
+           "fp-denormal-mode",
            "function",
-           "LLVM denormal-fp-math",
+           "IEEE-754 subnormals / llvm::DenormalMode",
            "ieee",
            "LLVM Language Reference 'denormal-fp-math' attribute; IEEE 754-2019 subnormal arithmetic",
            [](const TargetProfile &p,
@@ -399,10 +423,10 @@ void registerSemantics(Unit &unit) {
 
   unit.semantics.push_back(
       {SemanticReference{
-           "fp-contract",
-           "operation",
-           "Clang -ffp-contract / MLIR arith::FastMathFlags::contract",
-           "fast",
+           "fp-contraction",
+           "floating-point",
+           "IEEE-754 / MLIR arith::FastMathFlags::contract",
+           "contract",
            "Clang Compiler User's Manual -ffp-contract=fast; MLIR Arith FastMathFlags::contract",
            [](const TargetProfile &p,
               const llvm::json::Object &opts) -> std::optional<SemanticChoice> {
@@ -411,11 +435,12 @@ void registerSemantics(Unit &unit) {
                   !mlir::arith::bitEnumContainsAll(
                       p.numerical.defaultFastMath,
                       mlir::arith::FastMathFlags::contract))) {
-               return SemanticChoice{"off", "configuration",
-                                     std::string(tab::kFpContractSemanticAttr),
-                                     "Strict IEEE separate mul+add rounding requested"};
+               return SemanticChoice{
+                   "off", "configuration",
+                   std::string(tab::kFpContractSemanticAttr),
+                   "Strict IEEE separate mul+add rounding requested"};
              }
-             return SemanticChoice{"fast", "reference",
+             return SemanticChoice{"contract", "reference",
                                    std::string(tab::kFpContractSemanticAttr),
                                    ""};
            },
@@ -425,7 +450,7 @@ void registerSemantics(Unit &unit) {
   unit.semantics.push_back(
       {SemanticReference{
            "fast-math",
-           "operation",
+           "floating-point",
            "MLIR arith::FastMathFlags",
            "none",
            "MLIR ArithDialect FastMathFlags (reassoc, nnan, ninf, nsz, arcp, contract, afn)",
@@ -437,8 +462,8 @@ void registerSemantics(Unit &unit) {
                                      "Explicit fast_math=True kernel option"};
              }
              if (p.numerical.explicitFastMath) {
-               std::string v =
-                   mlir::arith::stringifyFastMathFlags(p.numerical.defaultFastMath);
+               std::string v = mlir::arith::stringifyFastMathFlags(
+                   p.numerical.defaultFastMath);
                return SemanticChoice{
                    v, "configuration", std::string(tab::kFastMathSemanticAttr),
                    v == "none" ? "" : "Explicit numerical.fastmath configuration"};
@@ -449,24 +474,76 @@ void registerSemantics(Unit &unit) {
            {}},
        COMPILERINFRA_SOURCE});
 
+  // 2. Narrow / Quantized / Matrix Semantics (strictly separate from FP flags)
   unit.semantics.push_back(
       {SemanticReference{
-           "matrix-arithmetic",
-           "operation",
-           "CPU SIMD/Matrix contraction accumulation policy",
-           "ieee",
-           "RISC-V V 1.0 §13 vfmacc.vv / Zvfbfwma vfwmaccbf16.vv / SpacemiT IME; oneDNN FPMath Mode",
+           "ggml-q8-quantization",
+           "narrow-quantized",
+           "GGML quantize_row_q8_K / quantize_row_q8_0",
+           "first-absolute-max-rtne",
+           "GGML ggml-quants.c quantize_row_q8_0 / quantize_row_q8_K block extrema & RTNE rounding",
            [](const TargetProfile &,
               const llvm::json::Object &opts) -> std::optional<SemanticChoice> {
-             if (auto mode = opts.getString("fpmath_mode")) {
+             if (auto mode = opts.getString("q8_quant_contract")) {
                std::string v = mode->str();
-               if (v != "ieee" && v != "strict")
-                 return SemanticChoice{
-                     v, "configuration", std::string(tab::kMatrixSemanticAttr),
-                     "Explicit fpmath_mode matrix precision configuration"};
+               return SemanticChoice{
+                   v, "configuration",
+                   std::string(tab::kGgmlQ8QuantSemanticAttr),
+                   v == "first-absolute-max-rtne"
+                       ? ""
+                       : "Target-configured Q8 block extrema tie-break contract"};
              }
-             return SemanticChoice{"ieee", "reference",
-                                   std::string(tab::kMatrixSemanticAttr), ""};
+             return SemanticChoice{"first-absolute-max-rtne", "reference",
+                                   std::string(tab::kGgmlQ8QuantSemanticAttr),
+                                   ""};
+           },
+           {}},
+       COMPILERINFRA_SOURCE});
+
+  unit.semantics.push_back(
+      {SemanticReference{
+           "narrow-int-accumulation",
+           "narrow-quantized",
+           "Bounded sub-block integer dot accumulation",
+           "proven-i16-else-i32",
+           "RISC-V V 1.0 §12 vwmacc / IntegerRangeContext non-overflowing [-32768, 32767] sub-block proof",
+           [](const TargetProfile &,
+              const llvm::json::Object &opts) -> std::optional<SemanticChoice> {
+             if (auto mode = opts.getString("narrow_int_acc")) {
+               std::string v = mode->str();
+               return SemanticChoice{
+                   v, "configuration",
+                   std::string(tab::kNarrowIntAccSemanticAttr),
+                   v == "proven-i16-else-i32"
+                       ? ""
+                       : "Explicit integer accumulation width policy"};
+             }
+             return SemanticChoice{"proven-i16-else-i32", "reference",
+                                   std::string(tab::kNarrowIntAccSemanticAttr),
+                                   ""};
+           },
+           {}},
+       COMPILERINFRA_SOURCE});
+
+  unit.semantics.push_back(
+      {SemanticReference{
+           "spacemit-ime-lane-contract",
+           "narrow-matrix",
+           "SpacemiT IME1/IME2 signed/unsigned lane dot",
+           "exact-su-lane-decomposition",
+           "SpacemiT X60 IME1 & A100 IME2 ISA Manual: exact s8xs8, u8xs8, and i4 nibble-split + zero-point compensation",
+           [](const TargetProfile &,
+              const llvm::json::Object &opts) -> std::optional<SemanticChoice> {
+             if (auto mode = opts.getString("ime_lane_contract")) {
+               std::string v = mode->str();
+               return SemanticChoice{
+                   v, "configuration", std::string(tab::kImeLaneSemanticAttr),
+                   v == "exact-su-lane-decomposition"
+                       ? ""
+                       : "Explicit matrix lane decomposition override"};
+             }
+             return SemanticChoice{"exact-su-lane-decomposition", "reference",
+                                   std::string(tab::kImeLaneSemanticAttr), ""};
            },
            {}},
        COMPILERINFRA_SOURCE});

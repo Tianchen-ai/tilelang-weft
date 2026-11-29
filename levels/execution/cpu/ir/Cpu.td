@@ -7,7 +7,7 @@ def Cpu_Dialect : Dialect {
   let cppNamespace = "::tilelang_weft::cpu";
 }
 
-def CohortOp : Op<Cpu_Dialect, "cohort", [IsolatedFromAbove]> {
+def CohortOp : Op<Cpu_Dialect, "cohort", [IsolatedFromAbove, RecursiveMemoryEffects]> {
   let arguments = (ins StrAttr:$sym_name,
                        StrAttr:$source_loc,
                        StrAttr:$abi_json,

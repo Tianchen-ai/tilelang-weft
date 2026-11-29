@@ -1,5 +1,6 @@
 include "mlir/IR/OpBase.td"
 include "mlir/Interfaces/ControlFlowInterfaces.td"
+include "mlir/Interfaces/InferIntRangeInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
 def Tile_Dialect : Dialect {
@@ -7,7 +8,7 @@ def Tile_Dialect : Dialect {
   let cppNamespace = "::tilelang_weft::tile";
 }
 
-def ProgramOp : Op<Tile_Dialect, "program", [IsolatedFromAbove]> {
+def ProgramOp : Op<Tile_Dialect, "program", [IsolatedFromAbove, RecursiveMemoryEffects]> {
   let arguments = (ins StrAttr:$sym_name,
                        StrAttr:$source_loc,
                        StrAttr:$abi_json,
@@ -56,13 +57,15 @@ def SymbolOp : Op<Tile_Dialect, "symbol", [Pure]> {
   let results = (outs Index:$res);
 }
 
-def LocalShapeOp : Op<Tile_Dialect, "local_shape", [Pure]> {
+def LocalShapeOp : Op<Tile_Dialect, "local_shape",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins Index:$value,
                        I64Attr:$id);
   let results = (outs Index:$res);
 }
 
-def CeilDivUiOp : Op<Tile_Dialect, "ceildivui", [Pure]> {
+def CeilDivUiOp : Op<Tile_Dialect, "ceildivui",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins Index:$lhs,
                        Index:$rhs);
   let results = (outs Index:$res);
@@ -97,26 +100,29 @@ def PtrDeclOp : Op<Tile_Dialect, "ptr_decl", [Pure]> {
   let results = (outs Index:$res);
 }
 
-def LocalAllocOp : Op<Tile_Dialect, "local_alloc", [MemoryEffects<[MemAlloc]>]> {
+def LocalAllocOp : Op<Tile_Dialect, "local_alloc"> {
   let arguments = (ins StrAttr:$elem_dtype,
                        I64Attr:$elements,
                        I64Attr:$alignment);
-  let results = (outs Index:$res);
+  let results = (outs Res<Index, "", [MemAlloc]>:$res);
 }
 
-def ExtentOp : Op<Tile_Dialect, "extent", [Pure]> {
+def ExtentOp : Op<Tile_Dialect, "extent",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins Index:$handle,
                        StrAttr:$handle_type,
                        I64Attr:$axis);
   let results = (outs Index:$res);
 }
 
-def ConstOp : Op<Tile_Dialect, "const", [Pure]> {
+def ConstOp : Op<Tile_Dialect, "const",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins StrAttr:$lit);
   let results = (outs AnyType:$res);
 }
 
-def FillTileOp : Op<Tile_Dialect, "fill_tile", [Pure]> {
+def FillTileOp : Op<Tile_Dialect, "fill_tile",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins AnyType:$scalar,
                        DenseI64ArrayAttr:$axes,
                        OptionalAttr<StrAttr>:$residency,
@@ -131,7 +137,8 @@ def EmptyOp : Op<Tile_Dialect, "empty", [Pure]> {
   let results = (outs AnyRankedTensor:$res);
 }
 
-def IotaOp : Op<Tile_Dialect, "iota", [Pure]> {
+def IotaOp : Op<Tile_Dialect, "iota",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins I64Attr:$start,
                        I64Attr:$end,
                        I64Attr:$axis);
@@ -158,24 +165,26 @@ def SubviewOp : Op<Tile_Dialect, "subview", [Pure]> {
   let results = (outs Index:$res);
 }
 
-def AdmitOp : Op<Tile_Dialect, "admit", [MemoryEffects<[MemRead]>]> {
-  let arguments = (ins Index:$slice,
+def AdmitOp : Op<Tile_Dialect, "admit",
+    [DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
+  let arguments = (ins Arg<Index, "", [MemRead]>:$slice,
                        StrAttr:$slice_type,
                        DenseI64ArrayAttr:$axes,
                        OptionalAttr<StrAttr>:$elem_encoding);
   let results = (outs AnyType:$res);
 }
 
-def CommitOp : Op<Tile_Dialect, "commit", [MemoryEffects<[MemWrite]>]> {
+def CommitOp : Op<Tile_Dialect, "commit"> {
   let arguments = (ins AnyType:$value,
-                       Index:$slice,
+                       Arg<Index, "", [MemWrite]>:$slice,
                        DenseI64ArrayAttr:$val_axes,
                        StrAttr:$slice_type,
                        OptionalAttr<StrAttr>:$cache_hint,
                        OptionalAttr<StrAttr>:$elem_encoding);
 }
 
-def FieldOp : Op<Tile_Dialect, "field", [Pure]> {
+def FieldOp : Op<Tile_Dialect, "field",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins AnyType:$owner,
                        StrAttr:$name,
                        StrAttr:$in_type,
@@ -183,7 +192,8 @@ def FieldOp : Op<Tile_Dialect, "field", [Pure]> {
   let results = (outs AnyType:$res);
 }
 
-def MaterializeOp : Op<Tile_Dialect, "materialize", [Pure]> {
+def MaterializeOp : Op<Tile_Dialect, "materialize",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins AnyType:$input,
                        DenseI64ArrayAttr:$axes,
                        OptionalAttr<StrAttr>:$elem_encoding);
@@ -199,8 +209,8 @@ def LookupOp : Op<Tile_Dialect, "lookup", [Pure]> {
   let results = (outs AnyType:$res);
 }
 
-def PtrLoadOp : Op<Tile_Dialect, "ptr_load", [MemoryEffects<[MemRead]>]> {
-  let arguments = (ins Index:$ptr,
+def PtrLoadOp : Op<Tile_Dialect, "ptr_load"> {
+  let arguments = (ins Arg<Index, "", [MemRead]>:$ptr,
                        AnyType:$offsets,
                        AnyType:$mask,
                        AnyType:$other,
@@ -209,8 +219,8 @@ def PtrLoadOp : Op<Tile_Dialect, "ptr_load", [MemoryEffects<[MemRead]>]> {
   let results = (outs AnyType:$res);
 }
 
-def PtrStoreOp : Op<Tile_Dialect, "ptr_store", [MemoryEffects<[MemWrite]>]> {
-  let arguments = (ins Index:$ptr,
+def PtrStoreOp : Op<Tile_Dialect, "ptr_store"> {
+  let arguments = (ins Arg<Index, "", [MemWrite]>:$ptr,
                        AnyType:$offsets,
                        AnyType:$mask,
                        AnyType:$value,
@@ -218,8 +228,8 @@ def PtrStoreOp : Op<Tile_Dialect, "ptr_store", [MemoryEffects<[MemWrite]>]> {
                        DenseI64ArrayAttr:$axes);
 }
 
-def PtrAtomicOp : Op<Tile_Dialect, "ptr_atomic", [MemoryEffects<[MemRead, MemWrite]>]> {
-  let arguments = (ins Index:$ptr,
+def PtrAtomicOp : Op<Tile_Dialect, "ptr_atomic"> {
+  let arguments = (ins Arg<Index, "", [MemRead, MemWrite]>:$ptr,
                        AnyType:$offsets,
                        AnyType:$mask,
                        AnyType:$value,
@@ -253,7 +263,8 @@ def UpdateOp : Op<Tile_Dialect, "update", [Pure]> {
   let results = (outs AnyRankedTensor:$res);
 }
 
-def ReshapeOp : Op<Tile_Dialect, "reshape", [Pure]> {
+def ReshapeOp : Op<Tile_Dialect, "reshape",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins AnyRankedTensor:$input,
                        DenseI64ArrayAttr:$in_axes,
                        DenseI64ArrayAttr:$order,
@@ -269,7 +280,8 @@ def UnaryOp : Op<Tile_Dialect, "unary", [Pure]> {
   let results = (outs AnyType:$res);
 }
 
-def BinaryOp : Op<Tile_Dialect, "binary", [Pure]> {
+def BinaryOp : Op<Tile_Dialect, "binary",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins AnyType:$lhs,
                        AnyType:$rhs,
                        StrAttr:$kind,
@@ -301,7 +313,8 @@ def SelectOp : Op<Tile_Dialect, "select", [Pure]> {
   let results = (outs AnyType:$res);
 }
 
-def CastOp : Op<Tile_Dialect, "cast", [Pure]> {
+def CastOp : Op<Tile_Dialect, "cast",
+    [Pure, DeclareOpInterfaceMethods<InferIntRangeInterface, ["inferResultRanges"]>]> {
   let arguments = (ins AnyType:$input,
                        StrAttr:$op_kind,
                        DenseI64ArrayAttr:$axes);
@@ -372,7 +385,7 @@ def DotOp : Op<Tile_Dialect, "dot", [Pure]> {
   let results = (outs AnyType:$res);
 }
 
-def ForOp : Op<Tile_Dialect, "for"> {
+def ForOp : Op<Tile_Dialect, "for", [RecursiveMemoryEffects]> {
   let arguments = (ins Index:$lb,
                        Index:$ub,
                        Index:$step,
@@ -385,7 +398,7 @@ def ForOp : Op<Tile_Dialect, "for"> {
   let regions = (region SizedRegion<1>:$body);
 }
 
-def IfOp : Op<Tile_Dialect, "if"> {
+def IfOp : Op<Tile_Dialect, "if", [RecursiveMemoryEffects]> {
   let arguments = (ins I1:$cond,
                        ArrayAttr:$res_axes,
                        ArrayAttr:$res_encodings);
@@ -409,7 +422,7 @@ def DomainOp : Op<Tile_Dialect, "domain", [Pure]> {
   let results = (outs Index:$res);
 }
 
-def LevelOp : Op<Tile_Dialect, "level"> {
+def LevelOp : Op<Tile_Dialect, "level", [RecursiveMemoryEffects]> {
   let arguments = (ins Index:$domain,
                        Variadic<AnyType>:$carried,
                        StrAttr:$domain_type,
@@ -438,7 +451,7 @@ def HandoffOp : Op<Tile_Dialect, "handoff", [Pure, ReturnLike, Terminator]> {
                        ArrayAttr:$val_encodings);
 }
 
-def ScanOp : Op<Tile_Dialect, "scan", [Pure]> {
+def ScanOp : Op<Tile_Dialect, "scan", [Pure, RecursiveMemoryEffects]> {
   let arguments = (ins Variadic<AnyRankedTensor>:$inputs,
                        I64Attr:$axis,
                        BoolAttr:$reverse,
@@ -451,7 +464,7 @@ def ScanYieldOp : Op<Tile_Dialect, "scan_yield", [Pure, ReturnLike, Terminator]>
   let arguments = (ins Variadic<AnyType>:$values);
 }
 
-def ReduceRegionOp : Op<Tile_Dialect, "reduce_region", [Pure]> {
+def ReduceRegionOp : Op<Tile_Dialect, "reduce_region", [Pure, RecursiveMemoryEffects]> {
   let arguments = (ins Variadic<AnyRankedTensor>:$inputs,
                        I64Attr:$axis,
                        ArrayAttr:$in_axes,
@@ -464,7 +477,7 @@ def ReduceYieldOp : Op<Tile_Dialect, "reduce_yield", [Pure, ReturnLike, Terminat
   let arguments = (ins Variadic<AnyType>:$values);
 }
 
-def HelperOp : Op<Tile_Dialect, "helper"> {
+def HelperOp : Op<Tile_Dialect, "helper", [RecursiveMemoryEffects]> {
   let arguments = (ins StrAttr:$name,
                        BoolAttr:$noinline,
                        ArrayAttr:$res_types_str);

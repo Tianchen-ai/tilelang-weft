@@ -15,7 +15,7 @@ import json
 import math
 from typing import Any
 
-from weft_core.encoding import Encoding
+from ._schema import Encoding, emit_scalar_type, integer_array as _w_i64_arr
 
 _MISSING = object()
 
@@ -600,7 +600,7 @@ class TileASTImporter:
         self._ssa_counter = 0
         self._axis_counter = 0
         self._domain_counter = 0
-        self._local_shape_counter = 0
+        self._local_shape_counter = 1 << 32
         self.named_axes: dict[str, int] = {}
         self.active_parallel_axes: set[int] = set()
         self.lines: list[str] = []
@@ -628,6 +628,7 @@ class TileASTImporter:
 
         self.func_attrs: dict[str, Any] = {}
         self.cpu_num_threads: int = 0
+        self.author_grain: int = 0
         self.grid_json_list: list[Any] = [1]
         self.pid_vals: list[SSAVal] = []
 
@@ -701,11 +702,7 @@ class TileASTImporter:
         attrs = schema.attributes()
         f_names = format_str_array([f.name for f in schema.fields])
         # Parse field_types, field_shapes, field_layouts as string array attributes for tl_tile.encoding_decl
-        from weft_core import dtypes as _wdt
-        from weft_core.encoding import integer_array as _w_i64_arr
-        from weft_core.types import ScalarType as _WScalar, emit_type as _w_emit
-
-        f_types = format_str_array([_w_emit(_WScalar(getattr(_wdt, f.dtype))) for f in schema.fields])
+        f_types = format_str_array([emit_scalar_type(f.dtype) for f in schema.fields])
         f_shapes = format_str_array([_w_i64_arr(f.shape) for f in schema.fields])
         layouts_strs: list[str] = []
         for fld in schema.fields:
@@ -1055,6 +1052,10 @@ class TileASTImporter:
                     val = self._eval_static(kw.value)
                     if isinstance(val, int):
                         self.cpu_num_threads = val
+                elif kw.arg == "grain":
+                    val = self._eval_static(kw.value)
+                    if isinstance(val, int) and val > 0:
+                        self.author_grain = val
         else:
             self.grid_json_list = [1]
 
@@ -1196,7 +1197,17 @@ class TileASTImporter:
             f"}}>({{"
             f"{b_sig_str}"
         )
-        footer = "\n  }) : () -> ()\n}\n"
+        discardable_attrs: list[str] = []
+        eff_grain = self.author_grain or int(self.func_attrs.get("tl.author_grain", 0) or 0)
+        if eff_grain > 0:
+            discardable_attrs.append(f'"tl.author_grain" = {eff_grain} : i64')
+        tb_cfg = self.func_attrs.get("tl.author_tile_blocking")
+        if isinstance(tb_cfg, (list, tuple)) and len(tb_cfg) == 3:
+            discardable_attrs.append(
+                f'"tl.author_tile_blocking" = {format_i64_array([int(x) for x in tb_cfg])}'
+            )
+        disc_suffix = (" {" + ", ".join(discardable_attrs) + "}") if discardable_attrs else ""
+        footer = f"\n  }}){disc_suffix} : () -> ()\n}}\n"
         return header + "\n".join(all_body_lines) + footer
 
     # ------------------------------------------------------------------

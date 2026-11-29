@@ -2,8 +2,12 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/JSON.h"
 #include "tilelang_weft/exits/weft/abi/WeftABI.h"
+#include "tilelang_weft/levels/execution/cpu/abi/CpuABI.h"
 #include "tilelang_weft/levels/execution/cpu/ir/Dialect.h"
 #include <fstream>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #include <string>
 
 namespace CI_UNIT_NAMESPACE {
@@ -11,6 +15,7 @@ using namespace compilerinfra;
 using namespace mlir;
 namespace tc = tilelang_weft::cpu;
 namespace tw = tilelang_weft::weft;
+namespace cab = tilelang_weft::abi::cpu;
 
 namespace {
 
@@ -164,6 +169,37 @@ std::string probeHostWeftCalibration() {
 #endif
 }
 
+bool isHostAffinityIme1Safe() {
+#if defined(__linux__)
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (sched_getaffinity(0, sizeof(set), &set) != 0)
+    return false;
+  int count = 0;
+  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+    if (CPU_ISSET(cpu, &set)) {
+      if (cpu < 0 || cpu > 3)
+        return false;
+      ++count;
+    }
+  }
+  return count > 0;
+#else
+  return false;
+#endif
+}
+
+std::string formatProofDiscardableAttrs(const LocalOpView &view) {
+  SmallVector<std::string, 2> items;
+  if (auto ab = view.attrOfType<IntegerAttr>("tl_weft.addr_bits"))
+    items.push_back("tl.addr_bits = " + std::to_string(ab.getInt()) + " : i32");
+  if (auto tp = view.attrOfType<StringAttr>("tl_weft.tail_proof"))
+    items.push_back("tl.tail = \"" + tp.str() + "\"");
+  if (items.empty())
+    return "";
+  return " {" + llvm::join(items, ", ") + "}";
+}
+
 llvm::Expected<TargetProfile> capabilities(const llvm::json::Object &options) {
   TargetProfile p;
   if (options.empty()) {
@@ -174,22 +210,30 @@ llvm::Expected<TargetProfile> capabilities(const llvm::json::Object &options) {
     cm->desc.vectorBits = p.services.calibrationProfile == "sg2044"    ? 128
                           : p.services.calibrationProfile == "k3-a100" ? 1024
                                                                        : 256;
+    cm->desc.vectorRegisters = 32;
     cm->desc.hasZvfbfmin = (p.services.calibrationProfile == "rvv-v100");
     cm->desc.hasZvfbfwma = (p.services.calibrationProfile == "rvv-v100");
-    cm->desc.hasIme1 = (p.services.calibrationProfile == "k1");
+    cm->desc.hasIme1 =
+        (p.services.calibrationProfile == "k1") && isHostAffinityIme1Safe();
     cm->desc.hasIme2 = (p.services.calibrationProfile == "k3-a100");
+    cm->desc.workers = p.services.calibrationProfile == "k1" ? 4 : 8;
 #else
     cm->desc.isRiscv = false;
     cm->desc.vectorBits = 256;
+    cm->desc.vectorRegisters = 16;
+    cm->desc.hasAvxVnni = true;
+    cm->desc.workers = 1;
 #endif
-    if (cm->desc.hasZvfbfwma) {
-      p.features.insert("zvfbfmin");
-      p.features.insert("zvfbfwma");
-    }
+    if (cm->desc.hasZvfbfmin)
+      p.features.insert(std::string(cab::kFeatZvfbfmin));
+    if (cm->desc.hasZvfbfwma)
+      p.features.insert(std::string(cab::kFeatZvfbfwma));
     if (cm->desc.hasIme1)
-      p.features.insert("spacemit_ime1");
+      p.features.insert(std::string(cab::kFeatIme1));
     if (cm->desc.hasIme2)
-      p.features.insert("spacemit_ime2");
+      p.features.insert(std::string(cab::kFeatIme2));
+    if (cm->desc.hasAvxVnni)
+      p.features.insert(std::string(cab::kFeatAvxVnni));
     if (auto err = p.services.provide<tc::CpuMachine>(cm))
       return std::move(err);
     return p;
@@ -206,17 +250,21 @@ llvm::Expected<TargetProfile> capabilities(const llvm::json::Object &options) {
   bool isRvv = options.getString("arch") == "riscv64";
   bool hasZvfbfmin = options.getBoolean("zvfbfmin").value_or(false);
   bool hasZvfbfwma = options.getBoolean("zvfbfwma").value_or(hasZvfbfmin);
-  bool hasIme1 = options.getBoolean("spacemit_ime1").value_or(false);
+  bool hasIme1 = options.getBoolean("spacemit-ime1")
+                     .value_or(options.getBoolean("spacemit_ime1").value_or(false));
   bool ime1CoresValid = options.getBoolean("ime1_cores_valid").value_or(false);
-  bool hasIme2 = options.getBoolean("spacemit_ime2").value_or(false);
+  bool hasIme2 = options.getBoolean("spacemit-ime2")
+                     .value_or(options.getBoolean("spacemit_ime2").value_or(false));
 
   if (hasIme1 && !ime1CoresValid) {
     return llvm::createStringError(
         "SpacemiT K1 spacemit-ime1 is supported strictly on cores [0..3]");
   }
 
-  p.services.calibrationProfile =
-      options.getString("calibration").value_or("").str();
+  std::string calStr = options.getString("calibration").value_or("").str();
+  if (calStr == "x86")
+    calStr = "x86-1t";
+  p.services.calibrationProfile = calStr;
 
   auto cm = std::make_shared<tc::CpuMachine>();
   cm->desc.isRiscv = isRvv;
@@ -236,26 +284,30 @@ llvm::Expected<TargetProfile> capabilities(const llvm::json::Object &options) {
   cm->desc.hasIme1 = hasIme1 && ime1CoresValid;
   cm->desc.hasIme2 = hasIme2;
   cm->desc.hasAvx512 = !isRvv && *bits >= 512;
+  cm->desc.hasAvxVnni =
+      !isRvv && options.getBoolean("avx_vnni").value_or(*bits >= 256);
   cm->desc.hasAmx = options.getBoolean("amx_bf16").value_or(false) ||
                     options.getBoolean("amx_int8").value_or(false);
 
   if (cm->desc.hasZvfbfmin)
-    p.features.insert("zvfbfmin");
+    p.features.insert(std::string(cab::kFeatZvfbfmin));
   if (cm->desc.hasZvfbfwma)
-    p.features.insert("zvfbfwma");
+    p.features.insert(std::string(cab::kFeatZvfbfwma));
   if (cm->desc.hasIme1)
-    p.features.insert("spacemit_ime1");
+    p.features.insert(std::string(cab::kFeatIme1));
   if (cm->desc.hasIme2)
-    p.features.insert("spacemit_ime2");
+    p.features.insert(std::string(cab::kFeatIme2));
   if (!isRvv) {
     if (*bits >= 256)
       p.features.insert("avx2");
     if (*bits >= 512)
       p.features.insert("avx512f");
+    if (cm->desc.hasAvxVnni)
+      p.features.insert(std::string(cab::kFeatAvxVnni));
     if (options.getBoolean("weft_brgemm_available").value_or(false) &&
         options.getString("weft_brgemm_runtime").value_or("") == "SEQ" &&
         options.getBoolean("weft_brgemm_f32").value_or(false)) {
-      p.features.insert("weft_brgemm_f32");
+      p.features.insert(std::string(cab::kFeatBrgemmF32));
     }
   }
 
@@ -521,6 +573,33 @@ TerminalPrinter buildWeftTerminalPrinter() {
         return llvm::Error::success();
       });
 
+  // Standard MLIR arith index ops lowered for IntegerRangeContext / proveNarrowAddress
+  enterLocal(
+      "arith.constant",
+      [](const LocalOpView &view, PrintContext &c) -> llvm::Error {
+        auto ia = view.attrOfType<IntegerAttr>("value");
+        if (!ia)
+          return llvm::createStringError("expected integer arith.constant");
+        c.line(irId(view.result(0)) + " = arith.constant " +
+               std::to_string(ia.getInt()) + " : index");
+        return llvm::Error::success();
+      });
+
+  for (auto [arithName, weftKind] :
+       {std::pair<StringRef, StringRef>{"arith.addi", "add"},
+        std::pair<StringRef, StringRef>{"arith.subi", "sub"},
+        std::pair<StringRef, StringRef>{"arith.muli", "mul"}}) {
+    enterLocal(
+        arithName,
+        [kStr = weftKind.str()](const LocalOpView &view,
+                                PrintContext &c) -> llvm::Error {
+          c.line(irId(view.result(0)) + " = \"weft_kernel.binary\"(" +
+                 irId(view.operand(0)) + ", " + irId(view.operand(1)) +
+                 ") <{kind = \"" + kStr + "\"}> : (index, index) -> index");
+          return llvm::Error::success();
+        });
+  }
+
   enterLocal(
       "tl_weft.task_const",
       [](const LocalOpView &view, PrintContext &c) -> llvm::Error {
@@ -599,8 +678,9 @@ TerminalPrinter buildWeftTerminalPrinter() {
         }
         c.line(irId(view.result(0)) + " = \"weft_kernel.slice\"(" +
                llvm::join(ops, ", ") + ") <{selectors = [" +
-               llvm::join(sels, ", ") + "]}> : (" + llvm::join(opTys, ", ") +
-               ") -> " + sTy);
+               llvm::join(sels, ", ") + "]}>" +
+               formatProofDiscardableAttrs(view) + " : (" +
+               llvm::join(opTys, ", ") + ") -> " + sTy);
         return llvm::Error::success();
       });
 
@@ -619,7 +699,8 @@ TerminalPrinter buildWeftTerminalPrinter() {
         c.line(irId(view.result(0)) + " = \"weft_kernel.subview\"(" +
                llvm::join(ops, ", ") + ") <{extents = " +
                formatArrayI64Attr(sExts.asArrayRef()) + ", offsets = " +
-               formatArrayI64Attr(sOffs.asArrayRef()) + "}> : (" +
+               formatArrayI64Attr(sOffs.asArrayRef()) + "}>" +
+               formatProofDiscardableAttrs(view) + " : (" +
                llvm::join(opTys, ", ") + ") -> " + outTy);
         return llvm::Error::success();
       });
@@ -702,7 +783,8 @@ TerminalPrinter buildWeftTerminalPrinter() {
         std::string valTy = formatWeftValueTypeFromAttr(view.resultType(0), ax);
         c.line(irId(view.result(0)) + " = \"weft_kernel.pointer_load\"(" +
                irId(view.operand(0)) + ", " + irId(view.operand(1)) + ", " +
-               irId(view.operand(2)) + ", " + irId(view.operand(3)) + ") : (" +
+               irId(view.operand(2)) + ", " + irId(view.operand(3)) + ")" +
+               formatProofDiscardableAttrs(view) + " : (" +
                pTy + ", " + offTy + ", " + mskTy + ", " + valTy + ") -> " +
                valTy);
         return llvm::Error::success();
@@ -718,8 +800,9 @@ TerminalPrinter buildWeftTerminalPrinter() {
         std::string valTy = formatWeftValueTypeFromAttr(view.operandType(3), ax);
         c.line("\"weft_kernel.pointer_store\"(" + irId(view.operand(0)) + ", " +
                irId(view.operand(1)) + ", " + irId(view.operand(2)) + ", " +
-               irId(view.operand(3)) + ") : (" + pTy + ", " + offTy + ", " +
-               mskTy + ", " + valTy + ") -> ()");
+               irId(view.operand(3)) + ")" +
+               formatProofDiscardableAttrs(view) + " : (" + pTy + ", " + offTy +
+               ", " + mskTy + ", " + valTy + ") -> ()");
         return llvm::Error::success();
       });
 
@@ -1447,8 +1530,14 @@ TerminalPrinter buildWeftTerminalPrinter() {
 
   // ---------------- Region 1 ("host.c") PrintRule::local ----------------
   rules["tl_weft.host_entry"] = PrintRule::local(
-      [](const LocalOpView &, PrintPoint at, PrintContext &c) -> llvm::Error {
+      [](const LocalOpView &view, PrintPoint at,
+         PrintContext &c) -> llvm::Error {
+        int64_t arenaBytes =
+            view.attrOfType<IntegerAttr>("arena_bytes").getInt();
+        int64_t stackLim =
+            view.attrOfType<IntegerAttr>("private_stack_limit").getInt();
         if (at == PrintPoint::Enter) {
+          c.line("#define _POSIX_C_SOURCE 200809L");
           c.line("#include <stdbool.h>");
           c.line("#include <stddef.h>");
           c.line("#include <stdint.h>");
@@ -1460,6 +1549,7 @@ TerminalPrinter buildWeftTerminalPrinter() {
           c.line("#include \"task_bridge.h\"");
           c.line("");
           c.line("static _Thread_local char g_tilelang_last_error[512];");
+          c.line("static _Thread_local void *g_tilelang_arena_ptr = NULL;");
           c.line("const char *tilelang_last_error(void) { return g_tilelang_last_error; }");
           c.line("");
           c.line("int32_t tilelang_host_entry(");
@@ -1471,9 +1561,19 @@ TerminalPrinter buildWeftTerminalPrinter() {
           c.line("    int64_t grain, int64_t workers) {");
         } else if (at == PrintPoint::BeginBlock) {
           c.indent = 1;
+          c.line("void *tl_heap_arena = NULL;");
+          c.line("(void)g_tilelang_arena_ptr;");
+          if (arenaBytes > 0 && arenaBytes <= stackLim) {
+            c.line("_Alignas(64) uint8_t tl_stack_arena[" +
+                   std::to_string(arenaBytes) + "];");
+            c.line("g_tilelang_arena_ptr = (void *)tl_stack_arena;");
+          } else if (arenaBytes > stackLim) {
+            c.line("if (posix_memalign(&tl_heap_arena, 64, (size_t)" +
+                   std::to_string(arenaBytes) + ") != 0) return -2;");
+            c.line("g_tilelang_arena_ptr = tl_heap_arena;");
+          }
         } else if (at == PrintPoint::EndBlock) {
           c.indent = 0;
-          c.line("}");
         }
         return llvm::Error::success();
       });
@@ -1491,12 +1591,21 @@ TerminalPrinter buildWeftTerminalPrinter() {
             view.attrOfType<IntegerAttr>("num_stride_vals").getInt();
         int64_t defThreads =
             view.attrOfType<IntegerAttr>("default_threads").getInt();
+        int64_t defGrain =
+            view.attrOfType<IntegerAttr>("default_grain").getInt();
+        int64_t addrBits = view.attrOfType<IntegerAttr>("addr_bits").getInt();
+        auto rowGrains = view.attrOfType<DenseI64ArrayAttr>("row_grains");
+        auto rowThreads = view.attrOfType<DenseI64ArrayAttr>("row_threads");
+
+        bool useNarrowIdx = (addrBits == 32);
+        std::string idxCTy = useNarrowIdx ? "int32_t" : "int64_t";
 
         c.line("(void)buf_ptrs; (void)scalar_i64; (void)shape_vals; (void)stride_vals;");
         c.line("g_tilelang_last_error[0] = 0;");
-        c.line("if (grid0 <= 0 || grid1 <= 0 || grid2 <= 0) return 0;");
+        c.line("if (grid0 <= 0 || grid1 <= 0 || grid2 <= 0) { free(tl_heap_arena); return 0; }");
         c.line("const int64_t total_jobs = grid0 * grid1 * grid2;");
-        c.line("const int64_t eff_grain = grain > 0 ? grain : 1;");
+        c.line("const int64_t eff_grain = grain > 0 ? grain : " +
+               std::to_string(std::max<int64_t>(1, defGrain)) + "LL;");
         if (defThreads > 0) {
           c.line("const int64_t eff_threads = " + std::to_string(defThreads) +
                  "LL < workers ? " + std::to_string(defThreads) +
@@ -1531,17 +1640,28 @@ TerminalPrinter buildWeftTerminalPrinter() {
 
         std::string invoke = sym + "(" + llvm::join(callArgs, ", ") + ");";
 
+        c.line("/* addr_bits=" + std::to_string(addrBits) + " (" + idxCTy + ") */");
         c.line("int32_t host_status = 0;");
         c.line("char host_err[512]; host_err[0] = 0;");
         c.line("if (eff_threads <= 1 || total_jobs <= 1) {");
         c.indent++;
         c.line("(void)weft_kernel_take_status(NULL, 0);");
-        c.line("for (int64_t job = 0; job < total_jobs; ++job) {");
-        c.indent++;
-        c.line("const int64_t pid0 = job % grid0;");
-        c.line("const int64_t rem = job / grid0;");
-        c.line("const int64_t pid1 = rem % grid1;");
-        c.line("const int64_t pid2 = rem / grid1;");
+        if (useNarrowIdx) {
+          c.line("const int32_t g0_n = (int32_t)grid0, g1_n = (int32_t)grid1, tj_n = (int32_t)total_jobs;");
+          c.line("for (int32_t job = 0; job < tj_n; ++job) {");
+          c.indent++;
+          c.line("const int32_t pid0 = job % g0_n;");
+          c.line("const int32_t rem = job / g0_n;");
+          c.line("const int32_t pid1 = rem % g1_n;");
+          c.line("const int32_t pid2 = rem / g1_n;");
+        } else {
+          c.line("for (int64_t job = 0; job < total_jobs; ++job) {");
+          c.indent++;
+          c.line("const int64_t pid0 = job % grid0;");
+          c.line("const int64_t rem = job / grid0;");
+          c.line("const int64_t pid1 = rem % grid1;");
+          c.line("const int64_t pid2 = rem / grid1;");
+        }
         c.line("(void)pid0; (void)pid1; (void)pid2;");
         c.line(invoke);
         c.line("char task_err[512];");
@@ -1586,13 +1706,39 @@ TerminalPrinter buildWeftTerminalPrinter() {
         c.line("}");
         c.indent--;
         c.line("}");
+        c.line("#if defined(__clang__) || defined(__GNUC__)");
+        c.line("#endif");
         c.line("if (host_status != 0) {");
         c.indent++;
         c.line("memcpy(g_tilelang_last_error, host_err, sizeof(g_tilelang_last_error));");
         c.line("g_tilelang_last_error[sizeof(g_tilelang_last_error) - 1] = 0;");
         c.indent--;
         c.line("}");
+        c.line("free(tl_heap_arena);");
         c.line("return host_status;");
+        c.indent = 0;
+        c.line("}");
+        c.line("");
+
+        // Emit row_dispatch entry point for multi-row CIMEAS1 measurement:
+        // int64_t row_grains_tbl[] = {...};
+        SmallVector<std::string, 4> rgStrs, rtStrs;
+        for (int64_t g : rowGrains.asArrayRef())
+          rgStrs.push_back(std::to_string(std::max<int64_t>(1, g)) + "LL");
+        for (int64_t t : rowThreads.asArrayRef())
+          rtStrs.push_back(std::to_string(std::max<int64_t>(0, t)) + "LL");
+        if (rgStrs.empty()) {
+          rgStrs.push_back("1LL");
+          rtStrs.push_back("0LL");
+        }
+        c.line("int64_t tilelang_row_grain(int64_t row_idx) {");
+        c.indent = 1;
+        c.line("static const int64_t kRowGrains[] = {" +
+               llvm::join(rgStrs, ", ") + "};");
+        c.line("const int64_t n = (int64_t)(sizeof(kRowGrains) / sizeof(kRowGrains[0]));");
+        c.line("return (row_idx >= 0 && row_idx < n) ? kRowGrains[row_idx] : kRowGrains[0];");
+        c.indent = 0;
+        c.line("}");
         return llvm::Error::success();
       });
 
@@ -1627,6 +1773,8 @@ TerminalPrinter buildWeftTerminalPrinter() {
 void bind(Unit &unit) {
   unit.dialects = registerWeftDialect;
   registerWeftMicrokernelCost(unit);
+  registerWeftVectorScheduleCost(unit);
+  registerWeftVectorSchedule(unit);
   registerWeftContracts(unit);
 
   auto addParity = [&](ParityDeclaration d) {
@@ -1635,28 +1783,46 @@ void bind(Unit &unit) {
   addParity({"levels/algorithm/tile::pointwise-activation",
              "*",
              ParityStatus::Implemented,
-             {"tile@canonical", "weft@legal"},
+             {"levels/storage/supply::vector-schedule",
+              "exits/weft::weft-vector-enumerate", "tile@canonical",
+              "weft@legal"},
              "Canonicalized Weft SIMD/RVV vector pointwise and transcendental activations"});
   addParity({"levels/algorithm/tile::row-reduction",
              "*",
              ParityStatus::Implemented,
-             {"tile@canonical", "weft@legal"},
+             {"levels/storage/supply::vector-schedule",
+              "exits/weft::weft-vector-enumerate", "tile@canonical",
+              "weft@legal"},
              "Validity-masked Weft horizontal vector reductions and multi-pass row normalizations"});
   addParity({"levels/execution/cpu::cohort-task-partition",
              "*",
              ParityStatus::Implemented,
-             {"levels/execution/cpu::work-partition", "cpu@tasked", "weft@realized"},
+             {"levels/execution/cpu::work-partition",
+              "levels/execution/cpu::apply-work-partition", "cpu@tasked",
+              "weft@realized"},
              "C11 OpenMP static-grain cohort dispatch across homogeneous CPU sets"});
+  addParity({"levels/execution/cpu::cache-tile-blocking",
+             "*",
+             ParityStatus::Implemented,
+             {"levels/execution/cpu::tile-blocking",
+              "levels/execution/cpu::apply-tile-blocking", "cpu@decided",
+              "weft@bound"},
+             "Two-level register and L1/L2/DRAM cache hierarchy macro-tile blocking"});
   addParity({"levels/execution/cpu::dense-tile-contraction",
              "*",
              ParityStatus::Implemented,
-             {"exits/weft::weft-simd-fma", "weft@bound"},
-             "Tiled outer_contract across x86 AVX2/AVX-512/BRGeMM and RISC-V RVV/Zvfbfwma/IME"});
+             {"levels/execution/cpu::contraction-engine",
+              "exits/weft::weft-contraction-enumerate",
+              "exits/weft::weft-simd-fma", "weft@bound"},
+             "Tiled outer_contract and dot across x86 AVX2/VNNI/BRGeMM and RISC-V RVV/Zvfbfwma/IME1/IME2"});
   addParity({"levels/storage/supply::tile-ssa-residency",
              "*",
              ParityStatus::Implemented,
-             {"supply@allocated", "weft@realized"},
-             "Register/L1 SSA tile residency and bounded thread-local stack/arena storage"});
+             {"levels/storage/supply::panel-residency",
+              "levels/storage/supply::software-pipeline",
+              "levels/storage/supply::vector-schedule", "supply@allocated",
+              "weft@realized"},
+             "Cache-aware panel residency, software pipelining, vector scheduling, and disjoint-scope arena storage"});
 
   for (StringRef phase : {"bound", "legal", "realized", "callable"}) {
     unit.boundaries.push_back(

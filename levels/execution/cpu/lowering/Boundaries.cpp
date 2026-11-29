@@ -17,6 +17,8 @@ using namespace compilerinfra;
 using namespace mlir;
 namespace tl = tilelang_weft::tile;
 namespace tc = tilelang_weft::cpu;
+namespace tab = tilelang_weft::abi::tile;
+namespace cab = tilelang_weft::abi::cpu;
 
 namespace {
 
@@ -35,6 +37,7 @@ struct FormCpuCohortPass
 
   void runOnOperation() override {
     ModuleOp mod = getOperation();
+    bool bad = false;
     SmallVector<tl::ProgramOp, 1> progs;
     mod.walk([&](tl::ProgramOp op) { progs.push_back(op); });
     for (tl::ProgramOp prog : progs) {
@@ -52,6 +55,31 @@ struct FormCpuCohortPass
       if (auto dm = prog->getAttr("denormal-fp-math"))
         cohort->setAttr("denormal-fp-math", dm);
 
+      // Preserve explicit author work-partition (`cpu_num_threads > 0` or `tl.author_grain`)
+      // WITHOUT hardcoding defaults when unspecified!
+      auto authorGrain = prog->getAttrOfType<IntegerAttr>(tab::kAuthorGrainAttr);
+      if (prog.getCpuNumThreads() > 0 || authorGrain) {
+        int64_t t = prog.getCpuNumThreads() > 0 ? prog.getCpuNumThreads() : 1;
+        int64_t g = authorGrain ? std::max<int64_t>(1, authorGrain.getInt()) : 1;
+        StringRef axis = prog.getPidCount() >= 2
+                             ? "tile_2d"
+                             : (prog.getPidCount() == 1 ? "outer_1d" : "segment");
+        cohort->setAttr(
+            cab::kPendingWorkPartitionAttr,
+            b.getDictionaryAttr({
+                b.getNamedAttr("threads", b.getI64IntegerAttr(t)),
+                b.getNamedAttr("grain", b.getI64IntegerAttr(g)),
+                b.getNamedAttr("axis", b.getStringAttr(axis)),
+                b.getNamedAttr("row_grains", b.getDenseI64ArrayAttr({g})),
+            }));
+      }
+
+      // Preserve explicit author tile-blocking (`tl.author_tile_blocking`) if supplied
+      if (auto authorTile =
+              prog->getAttrOfType<DenseI64ArrayAttr>(tab::kAuthorTileBlockingAttr)) {
+        cohort->setAttr(cab::kPendingTileBlockingAttr, authorTile);
+      }
+
       IRMapping mapping;
       prog.getBody().cloneInto(&cohort.getBody(), mapping);
       Block &blk = cohort.getBody().front();
@@ -61,15 +89,41 @@ struct FormCpuCohortPass
         endOp.erase();
       }
 
+      auto checkEngineAttr = [&](Operation *srcOp, StringRef eng) -> bool {
+        if (eng == "auto" || eng == "vector" || eng == "matrix")
+          return true;
+        // Allow explicit concrete engine override -> preserved by DecisionPass!
+        if (eng == "simd-f32-fma" || eng == "onednn-brgemm-f32" ||
+            eng == "rvv-f16-fma" || eng == "bf16-widen-fma" ||
+            eng == "rvv-zvfbfwma" || eng == "rvv-i8-widening" ||
+            eng == "rvv-i16-narrow-acc" || eng == "spacemit-ime1-i8" ||
+            eng == "spacemit-ime2-i8" || eng == "spacemit-ime2-i4" ||
+            eng == "x86-avx-vnni")
+          return true;
+        srcOp->emitError("unsupported contraction engine: ") << eng;
+        bad = true;
+        return false;
+      };
+
       SmallVector<tl::GemmOp, 8> gemms;
       cohort.walk([&](tl::GemmOp g) { gemms.push_back(g); });
       for (tl::GemmOp g : gemms) {
+        if (!checkEngineAttr(g, g.getEngine()))
+          continue;
         OpBuilder gb(g);
         bool ftz = allowsSubnormalFlush(g, target.numerical);
+        StringRef rawEng = g.getEngine();
+        bool isConcrete =
+            (rawEng != "auto" && rawEng != "vector" && rawEng != "matrix");
         auto contract = gb.create<tc::ContractOp>(
             g.getLoc(), g.getType(), g.getLhs(), g.getRhs(), g.getLhsAxesAttr(),
             g.getRhsAxesAttr(), g.getOutAxesAttr(), g.getOverAttr(),
-            g.getAccTypeAttr(), g.getEngineAttr(), gb.getBoolAttr(ftz));
+            g.getAccTypeAttr(),
+            gb.getStringAttr(isConcrete ? "auto" : rawEng),
+            gb.getBoolAttr(ftz));
+        if (isConcrete)
+          contract->setAttr(cab::kPendingContractionEngineAttr,
+                            gb.getStringAttr(rawEng));
         if (auto sem = g->getAttr("ci.semantics"))
           contract->setAttr("ci.semantics", sem);
         propagateNumericalFlags({g}, contract, target.numerical.defaultFastMath);
@@ -80,12 +134,22 @@ struct FormCpuCohortPass
       SmallVector<tl::DotOp, 8> dots;
       cohort.walk([&](tl::DotOp d) { dots.push_back(d); });
       for (tl::DotOp d : dots) {
+        if (!checkEngineAttr(d, d.getEngine()))
+          continue;
         OpBuilder db(d);
         bool ftz = allowsSubnormalFlush(d, target.numerical);
+        StringRef rawEng = d.getEngine();
+        bool isConcrete =
+            (rawEng != "auto" && rawEng != "vector" && rawEng != "matrix");
         auto dot = db.create<tc::DotOp>(
             d.getLoc(), d.getType(), d.getLhs(), d.getRhs(), d.getLhsAxesAttr(),
             d.getRhsAxesAttr(), d.getOutAxesAttr(), d.getOverAttr(),
-            d.getAccTypeAttr(), d.getEngineAttr(), db.getBoolAttr(ftz));
+            d.getAccTypeAttr(),
+            db.getStringAttr(isConcrete ? "auto" : rawEng),
+            db.getBoolAttr(ftz));
+        if (isConcrete)
+          dot->setAttr(cab::kPendingContractionEngineAttr,
+                       db.getStringAttr(rawEng));
         if (auto sem = d->getAttr("ci.semantics"))
           dot->setAttr("ci.semantics", sem);
         propagateNumericalFlags({d}, dot, target.numerical.defaultFastMath);
@@ -94,48 +158,15 @@ struct FormCpuCohortPass
       }
       prog.erase();
     }
+    if (bad)
+      signalPassFailure();
   }
 };
 
-struct DecideCpuCohortPass
-    : public PassWrapper<DecideCpuCohortPass, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(DecideCpuCohortPass)
-
-  explicit DecideCpuCohortPass(TargetProfile profile)
-      : target(std::move(profile)) {}
-
-  TargetProfile target;
-
-  void runOnOperation() override {
-    ModuleOp mod = getOperation();
-    const auto *cm = target.services.get<tc::CpuMachine>();
-    int64_t workers = cm ? std::max<int64_t>(1, cm->desc.workers) : 1;
-
-    bool failedDecide = false;
-    mod.walk([&](tc::CohortOp cohort) {
-      OpBuilder b(cohort.getContext());
-      cohort.setWorkGrainAttr(b.getI64IntegerAttr(1));
-      llvm::json::Array rows;
-      rows.push_back(llvm::json::Object{{"id", "grain_1"}, {"grain", 1}});
-      if (workers > 1 && cohort.getPidCount() > 0)
-        rows.push_back(llvm::json::Object{{"id", "grain_4"}, {"grain", 4}});
-      std::string rowsStr;
-      llvm::raw_string_ostream os(rowsStr);
-      os << llvm::json::Value(std::move(rows));
-      cohort.setTuningRowsJsonAttr(b.getStringAttr(rowsStr));
-
-      auto checkEngine = [&](Operation *op, StringRef eng) {
-        if (eng != "auto" && eng != "vector" && eng != "matrix") {
-          op->emitError("unsupported contraction engine: ") << eng;
-          failedDecide = true;
-        }
-      };
-      cohort.walk([&](tc::ContractOp c) { checkEngine(c, c.getEngine()); });
-      cohort.walk([&](tc::DotOp d) { checkEngine(d, d.getEngine()); });
-    });
-    if (failedDecide)
-      signalPassFailure();
-  }
+struct NoopCpuBoundaryPass
+    : public PassWrapper<NoopCpuBoundaryPass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(NoopCpuBoundaryPass)
+  void runOnOperation() override {}
 };
 
 struct TaskCpuCohortPass
@@ -163,12 +194,19 @@ LogicalResult verifyCpuBoundary(ModuleOp mod, StringRef phase) {
     }
     if (auto c = dyn_cast<tc::CohortOp>(op)) {
       ++cohorts;
-      if ((phase == "decided" || phase == "tasked") && c.getWorkGrain() < 1) {
-        c.emitError("unresolved work_grain at cpu@") << phase;
+      if ((phase == "decided" || phase == "tasked") &&
+          (c.getWorkGrain() < 1 || !c->hasAttr(cab::kTileBlockingAttr))) {
+        c.emitError("unresolved work_grain or tile_blocking at cpu@") << phase;
         ok = false;
       }
       if (phase == "tasked" && !c.getTasked()) {
         c.emitError("cohort not marked tasked at cpu@tasked");
+        ok = false;
+      }
+    }
+    if (phase == "tasked" && isa<tc::ContractOp, tc::DotOp, tl::MacGroupsOp>(op)) {
+      if (!op->hasAttrOfType<StringAttr>(cab::kContractionEngineAttr)) {
+        op->emitError("unresolved contraction-engine decision at cpu@tasked");
         ok = false;
       }
     }
@@ -183,7 +221,11 @@ LogicalResult verifyCpuBoundary(ModuleOp mod, StringRef phase) {
 } // namespace
 
 void registerWorkPartitionDecision(Unit &unit);
-void registerCohortCost(Unit &unit);
+void registerWorkPartitionCost(Unit &unit);
+void registerTileBlockingDecision(Unit &unit);
+void registerTileBlockingCost(Unit &unit);
+void registerContractionEngineDecision(Unit &unit);
+void registerContractionEngineCost(Unit &unit);
 
 void bind(Unit &unit) {
   unit.dialects = [](DialectRegistry &registry) {
@@ -191,7 +233,11 @@ void bind(Unit &unit) {
   };
 
   registerWorkPartitionDecision(unit);
-  registerCohortCost(unit);
+  registerWorkPartitionCost(unit);
+  registerTileBlockingDecision(unit);
+  registerTileBlockingCost(unit);
+  registerContractionEngineDecision(unit);
+  registerContractionEngineCost(unit);
 
   unit.capabilities.push_back(
       {CapabilityDeclaration{
@@ -200,8 +246,13 @@ void bind(Unit &unit) {
        COMPILERINFRA_SOURCE});
   unit.capabilities.push_back(
       {CapabilityDeclaration{
+           "cache-tile-blocking", "blocking",
+           "Two-level register and L1/L2/DRAM cache hierarchy tile blocking"},
+       COMPILERINFRA_SOURCE});
+  unit.capabilities.push_back(
+      {CapabilityDeclaration{
            "dense-tile-contraction", "contraction",
-           "Tiled outer-product and hardware matrix contractions with exact tail bounds"},
+           "Tiled outer-product and hardware matrix contractions with exact tail and narrow-acc bounds"},
        COMPILERINFRA_SOURCE});
 
   unit.boundaries.push_back(
@@ -217,8 +268,8 @@ void bind(Unit &unit) {
 
   unit.boundaries.push_back(
       {Boundary{"decided",
-                [](OpPassManager &pm, const TargetProfile &p) {
-                  pm.addPass(std::make_unique<DecideCpuCohortPass>(p));
+                [](OpPassManager &pm, const TargetProfile &) {
+                  pm.addPass(std::make_unique<NoopCpuBoundaryPass>());
                   return llvm::Error::success();
                 },
                 [](ModuleOp m, const TargetProfile &) {

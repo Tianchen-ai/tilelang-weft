@@ -5,10 +5,49 @@
       "decisions": {
         "levels/execution/cpu::work-partition": {
           "strategies": [
-            "levels/execution/cpu::cohort-grains"
+            "levels/execution/cpu::enumerate-work-partitions"
           ],
-          "model": "levels/execution/cpu::cohort-partition-cost",
+          "model": "levels/execution/cpu::work-partition-cost",
           "realizer": "levels/execution/cpu::apply-work-partition"
+        },
+        "levels/execution/cpu::tile-blocking": {
+          "strategies": [
+            "levels/execution/cpu::enumerate-tile-blockings"
+          ],
+          "model": "levels/execution/cpu::tile-blocking-cost",
+          "realizer": "levels/execution/cpu::apply-tile-blocking"
+        },
+        "levels/execution/cpu::contraction-engine": {
+          "strategies": [
+            "exits/weft::weft-contraction-enumerate"
+          ],
+          "model": "levels/execution/cpu::contraction-engine-cost",
+          "realizer": "levels/execution/cpu::apply-contraction-engine"
+        }
+      }
+    },
+    "supply": {
+      "decisions": {
+        "levels/storage/supply::panel-residency": {
+          "strategies": [
+            "levels/storage/supply::enumerate-panel-residencies"
+          ],
+          "model": "levels/storage/supply::panel-residency-cost",
+          "realizer": "levels/storage/supply::apply-panel-residency"
+        },
+        "levels/storage/supply::software-pipeline": {
+          "strategies": [
+            "levels/storage/supply::enumerate-software-pipelines"
+          ],
+          "model": "levels/storage/supply::software-pipeline-cost",
+          "realizer": "levels/storage/supply::apply-software-pipeline"
+        },
+        "levels/storage/supply::vector-schedule": {
+          "strategies": [
+            "exits/weft::weft-vector-enumerate"
+          ],
+          "model": "levels/storage/supply::vector-schedule-cost",
+          "realizer": "levels/storage/supply::apply-vector-schedule"
         }
       }
     }

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import platform
 from typing import Iterable
 
 from .. import formats as formats
 from .. import language as language
 from . import frontend as frontend
 from . import kernels as kernels
+
+_K3_A100_AI_CORES = frozenset(range(8, 16))
 
 
 class _AffinityGuard:
@@ -32,21 +35,21 @@ class _AffinityGuard:
 def bind_cpus(cpus: Iterable[int]) -> _AffinityGuard:
     """Pin the current process to a homogeneous CPU set (with K3 A100 `/proc/set_ai_thread` support)."""
     cpu_tuple = tuple(sorted(int(c) for c in cpus))
-    if not cpu_tuple:
-        raise ValueError("bind_cpus requires a non-empty CPU list")
+    if not cpu_tuple or any(c < 0 for c in cpu_tuple):
+        raise ValueError("bind_cpus requires a non-empty list of non-negative CPU IDs")
 
     previous = set(os.sched_getaffinity(0))
+    selected = set(cpu_tuple)
 
-    ai_proc = Path("/proc/set_ai_thread")
-    if set(cpu_tuple) <= set(range(8, 16)) and ai_proc.exists():
-        try:
-            ai_proc.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        except OSError:
-            pass
+    if platform.machine() == "riscv64" and selected <= _K3_A100_AI_CORES:
+        ai_proc = Path("/proc/set_ai_thread")
+        if ai_proc.exists() and not (selected <= previous):
+            try:
+                ai_proc.write_text(f"{os.getpid()}\n", encoding="utf-8")
+            except OSError:
+                pass
 
-    from weft_core.cpu import bind_cpus as _weft_bind_cpus
-
-    _weft_bind_cpus(cpu_tuple)
+    os.sched_setaffinity(0, selected)
     return _AffinityGuard(previous, cpu_tuple)
 
 

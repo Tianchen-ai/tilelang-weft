@@ -10,7 +10,9 @@
 #include "tilelang_weft/exits/weft/abi/WeftABI.h"
 #include "tilelang_weft/levels/algorithm/tile/abi/TileABI.h"
 #include "tilelang_weft/levels/algorithm/tile/ir/Dialect.h"
+#include "tilelang_weft/levels/execution/cpu/abi/CpuABI.h"
 #include "tilelang_weft/levels/execution/cpu/ir/Dialect.h"
+#include "tilelang_weft/levels/storage/supply/abi/SupplyABI.h"
 #include "tilelang_weft/levels/storage/supply/ir/Dialect.h"
 
 namespace CI_UNIT_NAMESPACE {
@@ -108,37 +110,44 @@ std::string formatWeftShapedContainer(StringRef mnemonic, StringRef elemDtype,
       .str();
 }
 
-std::string selectContractImplementation(tc::ContractOp op,
-                                         const TargetProfile &target) {
-  auto lhsSt = dyn_cast<ShapedType>(op.getLhs().getType());
-  auto rhsSt = dyn_cast<ShapedType>(op.getRhs().getType());
-  Type lElem = lhsSt ? lhsSt.getElementType() : Type{};
-  Type rElem = rhsSt ? rhsSt.getElementType() : Type{};
-  StringRef acc = op.getAccType();
+std::string resolveMaterializedContractionImpl(Operation *op, bool isDot) {
+  namespace cab = tilelang_weft::abi::cpu;
+  namespace wab = tilelang_weft::abi::weft;
+  StringRef eng = "simd-f32-fma";
+  if (auto sa = op->getAttrOfType<StringAttr>(cab::kContractionEngineAttr))
+    eng = sa.getValue();
 
-  if (lElem && rElem && lElem.isBF16() && rElem.isBF16() && acc == "f32" &&
-      target.features.count("zvfbfwma")) {
-    return std::string(tilelang_weft::abi::weft::kImplRvvBf16Wma);
-  }
-  if ((acc == "si32" || acc == "i32") && lElem && isa<IntegerType>(lElem)) {
-    if (target.features.count("spacemit_ime2") &&
-        target.reuse >= Reuse::Vendor)
-      return std::string(tilelang_weft::abi::weft::kImplIme2Dot);
-    if (target.features.count("spacemit_ime1") &&
-        target.reuse >= Reuse::Vendor)
-      return std::string(tilelang_weft::abi::weft::kImplIme1Dot);
-  }
-  if (lElem && rElem && lElem.isF32() && rElem.isF32() && acc == "f32" &&
-      target.features.count("weft_brgemm_f32") &&
-      target.reuse >= Reuse::Vendor) {
-    return std::string(tilelang_weft::abi::weft::kImplBrgemmF32);
-  }
-  return std::string(tilelang_weft::abi::weft::kImplSimdFma);
+  if (eng == "rvv-zvfbfwma")
+    return std::string(isDot ? wab::kImplDotRvvBf16Wma : wab::kImplRvvBf16Wma);
+  if (eng == "spacemit-ime1-i8")
+    return std::string(isDot ? wab::kImplDotIme1 : wab::kImplIme1Dot);
+  if (eng == "spacemit-ime2-i8" || eng == "spacemit-ime2-i4")
+    return std::string(isDot ? wab::kImplDotIme2 : wab::kImplIme2Dot);
+  if (eng == "x86-avx-vnni")
+    return std::string(isDot ? wab::kImplDotAvxVnni : wab::kImplAvxVnni);
+  if (eng == "onednn-brgemm-f32" && !isDot)
+    return std::string(wab::kImplBrgemmF32);
+  return std::string(isDot ? wab::kImplDotSimdFma : wab::kImplSimdFma);
+}
+
+Type resolveWeftAccMlirType(OpBuilder &b, StringRef accCode) {
+  if (accCode == "f32")
+    return b.getF32Type();
+  if (accCode == "f64")
+    return b.getF64Type();
+  if (accCode == "f16")
+    return b.getF16Type();
+  if (accCode == "bf16")
+    return b.getBF16Type();
+  if (accCode == "si16" || accCode == "i16")
+    return IntegerType::get(b.getContext(), 16, IntegerType::Signed);
+  return IntegerType::get(b.getContext(), 32, IntegerType::Signed);
 }
 
 LogicalResult lowerBlockToWeft(
     Block &srcBlock, Block &dstBlock, IRMapping &map,
-    const llvm::StringMap<Value> &symMap, const TargetProfile &target) {
+    const llvm::StringMap<Value> &symMap, const TargetProfile &target,
+    bool forceHelperOutline = false) {
   OpBuilder b(&dstBlock, dstBlock.end());
   auto fallbackFm = target.numerical.defaultFastMath;
 
@@ -151,7 +160,8 @@ LogicalResult lowerBlockToWeft(
       BlockArgument nArg = nBlk->addArgument(arg.getType(), arg.getLoc());
       subMap.map(arg, nArg);
     }
-    return lowerBlockToWeft(sBlk, *nBlk, subMap, symMap, target);
+    return lowerBlockToWeft(sBlk, *nBlk, subMap, symMap, target,
+                            forceHelperOutline);
   };
 
   for (Operation &op : srcBlock.getOperations()) {
@@ -223,6 +233,14 @@ LogicalResult lowerBlockToWeft(
       continue;
     }
     if (auto cst = dyn_cast<tl::ConstOp>(op)) {
+      if (cst.getType().isIndex()) {
+        int64_t idxVal = 0;
+        if (!cst.getLit().trim().getAsInteger(10, idxVal)) {
+          auto idxOp = b.create<arith::ConstantIndexOp>(loc, idxVal);
+          map.map(cst.getRes(), idxOp.getResult());
+          continue;
+        }
+      }
       auto nc = b.create<tw::TaskConstOp>(loc, cst.getType(), cst.getLitAttr());
       map.map(cst.getRes(), nc.getRes());
       continue;
@@ -382,6 +400,24 @@ LogicalResult lowerBlockToWeft(
       continue;
     }
     if (auto bin = dyn_cast<tl::BinaryOp>(op)) {
+      if (bin.getType().isIndex() && bin.getLhs().getType().isIndex() &&
+          bin.getRhs().getType().isIndex()) {
+        StringRef k = bin.getKind();
+        Value lhs = map.lookup(bin.getLhs());
+        Value rhs = map.lookup(bin.getRhs());
+        if (k == "add") {
+          map.map(bin.getRes(), b.create<arith::AddIOp>(loc, lhs, rhs));
+          continue;
+        }
+        if (k == "sub") {
+          map.map(bin.getRes(), b.create<arith::SubIOp>(loc, lhs, rhs));
+          continue;
+        }
+        if (k == "mul") {
+          map.map(bin.getRes(), b.create<arith::MulIOp>(loc, lhs, rhs));
+          continue;
+        }
+      }
       auto nb = b.create<tw::TaskBinaryOp>(
           loc, bin.getType(), map.lookup(bin.getLhs()),
           map.lookup(bin.getRhs()), bin.getKindAttr(), bin.getLhsAxesAttr(),
@@ -409,6 +445,52 @@ LogicalResult lowerBlockToWeft(
       continue;
     }
     if (auto cst = dyn_cast<tl::CastOp>(op)) {
+      if (cst.getType().isIndex()) {
+        std::function<Value(Value, unsigned)> tryIdx = [&](Value v,
+                                                           unsigned depth) -> Value {
+          if (!v || depth > 16)
+            return {};
+          if (v.getType().isIndex())
+            return map.lookupOrNull(v);
+          if (auto c = v.getDefiningOp<tl::ConstOp>()) {
+            int64_t iv = 0;
+            if (!isa<ShapedType>(c.getType()) &&
+                c.getType().isIntOrIndex() &&
+                !c.getLit().trim().getAsInteger(10, iv)) {
+              return b.create<arith::ConstantIndexOp>(loc, iv);
+            }
+            return {};
+          }
+          if (auto ic = v.getDefiningOp<tl::CastOp>()) {
+            if (ic.getInput().getType().isIndex() ||
+                ic.getInput().getType().isInteger(64))
+              return tryIdx(ic.getInput(), depth + 1);
+            return {};
+          }
+          if (auto bn = v.getDefiningOp<tl::BinaryOp>()) {
+            if (!isa<ShapedType>(bn.getType()) &&
+                bn.getType().isInteger(64)) {
+              StringRef k = bn.getKind();
+              if (k == "add" || k == "sub" || k == "mul") {
+                Value l = tryIdx(bn.getLhs(), depth + 1);
+                Value r = tryIdx(bn.getRhs(), depth + 1);
+                if (l && r) {
+                  if (k == "add")
+                    return b.create<arith::AddIOp>(loc, l, r);
+                  if (k == "sub")
+                    return b.create<arith::SubIOp>(loc, l, r);
+                  return b.create<arith::MulIOp>(loc, l, r);
+                }
+              }
+            }
+          }
+          return {};
+        };
+        if (Value idxVal = tryIdx(cst.getInput(), 0)) {
+          map.map(cst.getRes(), idxVal);
+          continue;
+        }
+      }
       auto nc = b.create<tw::TaskCastOp>(
           loc, cst.getType(), map.lookup(cst.getInput()), cst.getOpKindAttr(),
           cst.getAxesAttr());
@@ -452,14 +534,9 @@ LogicalResult lowerBlockToWeft(
     }
     if (auto con = dyn_cast<tc::ContractOp>(op)) {
       std::string accCode = weftScalarFromDtypeCode(con.getAccType());
-      Type accMlirTy =
-          accCode == "f32"
-              ? Type(b.getF32Type())
-              : (accCode == "f64"
-                     ? Type(b.getF64Type())
-                     : Type(IntegerType::get(b.getContext(), 32,
-                                             IntegerType::Signed)));
-      std::string implId = selectContractImplementation(con, target);
+      Type accMlirTy = resolveWeftAccMlirType(b, accCode);
+      std::string implId =
+          resolveMaterializedContractionImpl(con, /*isDot=*/false);
       StringRef eng = con.getEngine();
       StringAttr engineAttr =
           implId == tilelang_weft::abi::weft::kImplBrgemmF32
@@ -479,11 +556,16 @@ LogicalResult lowerBlockToWeft(
     }
     if (auto dot = dyn_cast<tc::DotOp>(op)) {
       std::string accCode = weftScalarFromDtypeCode(dot.getAccType());
+      Type accMlirTy = resolveWeftAccMlirType(b, accCode);
+      std::string implId =
+          resolveMaterializedContractionImpl(dot, /*isDot=*/true);
       auto nd = b.create<tw::TaskDotOp>(
           loc, dot.getType(), map.lookup(dot.getLhs()),
           map.lookup(dot.getRhs()), dot.getLhsAxesAttr(), dot.getRhsAxesAttr(),
           dot.getOutAxesAttr(), dot.getOverAttr(), b.getStringAttr(accCode),
-          dot.getEngineAttr(), dot.getAllowSubnormalFtzAttr());
+          TypeAttr::get(accMlirTy), dot.getEngineAttr(),
+          dot.getAllowSubnormalFtzAttr());
+      nd->setAttr("ci.implementation", b.getStringAttr(implId));
       if (auto sem = dot->getAttr("ci.semantics"))
         nd->setAttr("ci.semantics", sem);
       propagateNumericalFlags({dot}, nd, fallbackFm);
@@ -611,8 +693,11 @@ LogicalResult lowerBlockToWeft(
       continue;
     }
     if (auto hlp = dyn_cast<tl::HelperOp>(op)) {
+      BoolAttr noinlAttr =
+          (forceHelperOutline || hlp.getNoinline()) ? b.getBoolAttr(true)
+                                                    : hlp.getNoinlineAttr();
       auto nhlp = b.create<tw::TaskHelperOp>(
-          loc, hlp.getResultTypes(), hlp.getNameAttr(), hlp.getNoinlineAttr(),
+          loc, hlp.getResultTypes(), hlp.getNameAttr(), noinlAttr,
           hlp.getResTypesStrAttr());
       if (failed(cloneSubRegion(hlp.getBody(), nhlp.getBody())))
         return failure();
@@ -805,18 +890,49 @@ struct BindSupplyToWeftPass
       BlockArgument rootDomArg = tkBody->addArgument(tb.getIndexType(), loc);
       symMap["__root_domain__"] = rootDomArg;
 
-      if (failed(lowerBlockToWeft(srcBody, *tkBody, map, symMap, target))) {
+      bool forceOutline = false;
+      if (auto vs = sp->getAttrOfType<DictionaryAttr>(
+              tilelang_weft::abi::supply::kVectorScheduleAttr)) {
+        wp->setAttr(tilelang_weft::abi::supply::kVectorScheduleAttr, vs);
+        if (auto oAttr = vs.getAs<BoolAttr>("outline"))
+          forceOutline = oAttr.getValue();
+      }
+
+      if (failed(lowerBlockToWeft(srcBody, *tkBody, map, symMap, target,
+                                  forceOutline))) {
         signalPassFailure();
         return;
       }
       tb.create<tw::EndOp>(loc);
 
+      const auto *cm = target.services.get<tc::CpuMachine>();
+      int64_t stackLim = cm ? std::max<int64_t>(4096, cm->desc.privateStackBytes)
+                            : 65536;
+
+      SmallVector<int64_t, 4> rowGrains, rowThreads;
+      if (auto parsedRows = llvm::json::parse(sp.getTuningRowsJson());
+          parsedRows && parsedRows->getAsArray()) {
+        for (const auto &rv : *parsedRows->getAsArray()) {
+          if (const auto *ro = rv.getAsObject()) {
+            rowGrains.push_back(
+                ro->getInteger("grain").value_or(sp.getWorkGrain()));
+            rowThreads.push_back(
+                ro->getInteger("threads").value_or(sp.getCpuNumThreads()));
+          }
+        }
+      }
+      if (rowGrains.empty()) {
+        rowGrains.push_back(std::max<int64_t>(1, sp.getWorkGrain()));
+        rowThreads.push_back(std::max<int64_t>(1, sp.getCpuNumThreads()));
+      }
+
       // Region 1: host.c
       Block *hostRegBlk = new Block();
       wp.getHost().push_back(hostRegBlk);
       OpBuilder hb(hostRegBlk, hostRegBlk->end());
-      auto hEntry = hb.create<tw::HostEntryOp>(loc, hb.getStringAttr(kernelSym),
-                                               sp.getArenaBytesAttr());
+      auto hEntry = hb.create<tw::HostEntryOp>(
+          loc, hb.getStringAttr(kernelSym), sp.getArenaBytesAttr(),
+          hb.getI64IntegerAttr(stackLim));
       Block *hBody = new Block();
       hEntry.getBody().push_back(hBody);
       OpBuilder hbb(hBody, hBody->end());
@@ -825,7 +941,10 @@ struct BindSupplyToWeftPass
           hbb.getArrayAttr(userKinds), hbb.getDenseI64ArrayAttr(userIndices),
           sp.getPidCountAttr(),
           hbb.getI64IntegerAttr(sp.getShapeSymbols().size()),
-          hbb.getI64IntegerAttr(totalStrideVals), sp.getCpuNumThreadsAttr());
+          hbb.getI64IntegerAttr(totalStrideVals), sp.getCpuNumThreadsAttr(),
+          sp.getWorkGrainAttr(), hbb.getI64IntegerAttr(64),
+          hbb.getDenseI64ArrayAttr(rowGrains),
+          hbb.getDenseI64ArrayAttr(rowThreads));
       hbb.create<tw::HostEndOp>(loc);
       hb.create<tw::EndOp>(loc);
 
@@ -885,6 +1004,8 @@ struct PublishWeftPackagePass
         static_cast<int64_t>(tilelang_weft::abi::weft::kWeftPackageSchemaVersion);
     pkg["symbol"] = prog.getSymName().str();
     pkg["host_entry"] = std::string(tilelang_weft::abi::weft::kHostEntrySymbol);
+    pkg["dispatch_symbol"] =
+        std::string(tilelang_weft::abi::weft::kHostRowDispatchSymbol);
     pkg["host_error"] = std::string(tilelang_weft::abi::weft::kHostErrorSymbol);
     pkg["abi"] = std::move(*abiVal);
     pkg["domain"] = llvm::json::Object{
@@ -940,9 +1061,9 @@ LogicalResult verifyWeftBoundary(ModuleOp mod, const TargetProfile &,
     }
     if (auto p = dyn_cast<tw::ProgramOp>(op))
       ++progs;
-    if (auto c = dyn_cast<tw::TaskContractOp>(op)) {
-      if (!c->hasAttrOfType<StringAttr>("ci.implementation")) {
-        c.emitError("tl_weft.task_contract missing ci.implementation");
+    if (isa<tw::TaskContractOp, tw::TaskDotOp>(op)) {
+      if (!op->hasAttrOfType<StringAttr>("ci.implementation")) {
+        op->emitError("weft contraction/dot op missing ci.implementation");
         ok = false;
       }
     }

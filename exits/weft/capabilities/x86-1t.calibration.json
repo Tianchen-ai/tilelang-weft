@@ -1,88 +1,400 @@
 {
-  "version": "1",
+  "version": "2.0.0",
   "facts": {
-    "vector": {
-      "value": 32.0,
-      "unit": "FLOP/ns",
+    "l1d_bytes": {
+      "value": 49152,
+      "unit": "B",
       "source": {
-        "device": "x86_64-simd-1t",
-        "isa": "x86_64 -march=x86-64-v3",
-        "toolchain": "weft-core clang 23 -O3",
-        "conditions": "single-core homogeneous CPU affinity, FP32 FMA microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/vector",
-        "error": "median of 8 runs, rel_iqr < 0.03"
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/l1d_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "l2_bytes": {
+      "value": 1310720,
+      "unit": "B",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/l2_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "llc_bytes": {
+      "value": 26214400,
+      "unit": "B",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/llc_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "cache_line_bytes": {
+      "value": 64,
+      "unit": "B",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "sysfs/cpu/cache/cache_line_bytes",
+        "error": "exact sysfs hardware attribute"
+      }
+    },
+    "vlen_bits": {
+      "value": 256,
+      "unit": "1",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/vector/vlen_bits",
+        "error": "exact architectural vector register width"
+      }
+    },
+    "vector_bits": {
+      "value": 256,
+      "unit": "1",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/vector/vector_bits",
+        "error": "exact architectural vector register width"
+      }
+    },
+    "vector_registers": {
+      "value": 16,
+      "unit": "1",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/vector/vector_registers",
+        "error": "exact architectural vector register count"
+      }
+    },
+    "homogeneous_cores": {
+      "value": 1,
+      "unit": "1",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "arch/topology/homogeneous_cores",
+        "error": "exact homogeneous worker pool count"
       }
     },
     "read_1_private_bw": {
-      "value": 64.0,
+      "value": 214.872271,
       "unit": "B/ns",
       "source": {
-        "device": "x86_64-simd-1t",
-        "isa": "x86_64 -march=x86-64-v3",
-        "toolchain": "weft-core clang 23 -O3",
-        "conditions": "single-core L1D streaming read microbenchmark (16 KiB)",
-        "benchmark": "tilelang_weft_bench.calibration/read_1_private_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_private_bw",
+        "error": "rel_mad=0.62%, rel_iqr=2.08%, range=[210.003, 216.215], iters=524288, n=9"
+      }
+    },
+    "write_1_private_bw": {
+      "value": 284.817802,
+      "unit": "B/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_private_bw",
+        "error": "rel_mad=0.20%, rel_iqr=0.74%, range=[282.061, 285.382], iters=524288, n=9"
       }
     },
     "read_1_mid_bw": {
-      "value": 36.0,
+      "value": 190.474042,
       "unit": "B/ns",
       "source": {
-        "device": "x86_64-simd-1t",
-        "isa": "x86_64 -march=x86-64-v3",
-        "toolchain": "weft-core clang 23 -O3",
-        "conditions": "single-core L2 streaming read microbenchmark (512 KiB)",
-        "benchmark": "tilelang_weft_bench.calibration/read_1_mid_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_mid_bw",
+        "error": "rel_mad=1.14%, rel_iqr=2.44%, range=[188.306, 196.937], iters=10384, n=9"
+      }
+    },
+    "write_1_mid_bw": {
+      "value": 77.5262134,
+      "unit": "B/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_mid_bw",
+        "error": "rel_mad=0.15%, rel_iqr=0.24%, range=[76.2216, 77.671], iters=4022, n=9"
+      }
+    },
+    "panel_pack_bw": {
+      "value": 65.8907256,
+      "unit": "B/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/panel_pack_bw",
+        "error": "rel_mad=0.99%, rel_iqr=1.96%, range=[61.498, 67.0685], iters=1185, n=9"
+      }
+    },
+    "read_1_shared_bw": {
+      "value": 26.221529,
+      "unit": "B/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_shared_bw",
+        "error": "rel_mad=0.66%, rel_iqr=1.28%, range=[25.8049, 26.587], iters=6, n=9"
+      }
+    },
+    "write_1_shared_bw": {
+      "value": 16.1945952,
+      "unit": "B/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_shared_bw",
+        "error": "rel_mad=0.34%, rel_iqr=0.63%, range=[15.8037, 16.2727], iters=4, n=9"
+      }
+    },
+    "f32_fma_ops_per_ns": {
+      "value": 151.648468,
+      "unit": "ops/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/f32_fma_ops_per_ns",
+        "error": "rel_mad=0.13%, rel_iqr=0.72%, range=[148.902, 151.96], iters=33554432, n=9"
+      }
+    },
+    "f16_fma_ops_per_ns": {
+      "value": 84.7371883,
+      "unit": "ops/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/f16_fma_ops_per_ns",
+        "error": "rel_mad=1.18%, rel_iqr=2.01%, range=[81.6617, 85.7729], iters=37447519, n=9"
+      }
+    },
+    "bf16_dot_ops_per_ns": {
+      "value": 84.7162203,
+      "unit": "ops/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/bf16_dot_ops_per_ns",
+        "error": "rel_mad=0.78%, rel_iqr=1.29%, range=[82.6534, 85.6659], iters=37262726, n=9"
+      }
+    },
+    "i8_widening_mac_ops_per_ns": {
+      "value": 461.001355,
+      "unit": "ops/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/i8_widening_mac_ops_per_ns",
+        "error": "rel_mad=1.13%, rel_iqr=5.52%, range=[455.792, 485.004], iters=33554432, n=9"
+      }
+    },
+    "alu_bitextract_ops_per_ns": {
+      "value": 467.777795,
+      "unit": "ops/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/alu_bitextract_ops_per_ns",
+        "error": "rel_mad=0.15%, rel_iqr=0.97%, range=[467.054, 472.855], iters=34916461, n=9"
+      }
+    },
+    "vrgather_lmul1_ns": {
+      "value": 0.210041756,
+      "unit": "ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul1_ns",
+        "error": "rel_mad=0.26%, rel_iqr=1.78%, range=[0.209489, 0.214617], iters=16684126, n=9"
+      }
+    },
+    "vrgather_lmul2_ns": {
+      "value": 0.635215133,
+      "unit": "ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul2_ns",
+        "error": "rel_mad=0.69%, rel_iqr=0.91%, range=[0.62905, 0.646266], iters=8388608, n=9"
+      }
+    },
+    "vrgather_lmul4_ns": {
+      "value": 1.27879211,
+      "unit": "ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul4_ns",
+        "error": "rel_mad=0.45%, rel_iqr=0.58%, range=[1.27205, 1.29222], iters=4194304, n=9"
+      }
+    },
+    "vrgather_lmul8_ns": {
+      "value": 2.54675967,
+      "unit": "ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul8_ns",
+        "error": "rel_mad=0.09%, rel_iqr=1.81%, range=[2.54427, 2.60916], iters=2097152, n=9"
+      }
+    },
+    "l1_indexed_load_ns": {
+      "value": 1.0580157,
+      "unit": "ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/l1_indexed_load_ns",
+        "error": "rel_mad=0.22%, rel_iqr=1.16%, range=[1.05569, 1.07221], iters=801867, n=9"
+      }
+    },
+    "read_mt_shared_bw": {
+      "value": 27.4578378,
+      "unit": "B/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_mt_shared_bw",
+        "error": "rel_mad=1.76%, rel_iqr=2.94%, range=[17.2935, 28.3412], iters=6, n=9"
+      }
+    },
+    "write_mt_shared_bw": {
+      "value": 16.2895986,
+      "unit": "B/ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_mt_shared_bw",
+        "error": "rel_mad=0.32%, rel_iqr=0.85%, range=[15.9752, 16.38], iters=4, n=9"
+      }
+    },
+    "barrier_dispatch_ns": {
+      "value": 62.9215928,
+      "unit": "ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/barrier_dispatch_ns",
+        "error": "rel_mad=0.42%, rel_iqr=1.42%, range=[62.645, 64.4935], iters=430700, n=9"
+      }
+    },
+    "omp_barrier_ns": {
+      "value": 4.46156473,
+      "unit": "ns",
+      "source": {
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/omp_barrier_ns",
+        "error": "rel_mad=0.60%, rel_iqr=2.08%, range=[4.4311, 4.65603], iters=6251303, n=9"
       }
     },
     "read_1_dram_bw": {
-      "value": 18.0,
+      "value": 26.221529,
       "unit": "B/ns",
       "source": {
-        "device": "x86_64-simd-1t",
-        "isa": "x86_64 -march=x86-64-v3",
-        "toolchain": "weft-core clang 23 -O3",
-        "conditions": "single-core DRAM streaming read microbenchmark (256 MiB)",
-        "benchmark": "tilelang_weft_bench.calibration/read_1_dram_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/read_1_shared_bw",
+        "error": "rel_mad=0.66%, rel_iqr=1.28%, range=[25.8049, 26.587], iters=6, n=9"
       }
     },
     "write_1_dram_bw": {
-      "value": 14.0,
+      "value": 16.1945952,
       "unit": "B/ns",
       "source": {
-        "device": "x86_64-simd-1t",
-        "isa": "x86_64 -march=x86-64-v3",
-        "toolchain": "weft-core clang 23 -O3",
-        "conditions": "single-core DRAM streaming write microbenchmark (256 MiB)",
-        "benchmark": "tilelang_weft_bench.calibration/write_1_dram_bw",
-        "error": "median of 8 runs, rel_iqr < 0.05"
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/write_1_shared_bw",
+        "error": "rel_mad=0.34%, rel_iqr=0.63%, range=[15.8037, 16.2727], iters=4, n=9"
       }
     },
-    "launch": {
-      "value": 1200.0,
+    "rvv_vrgather_lmul_ns": {
+      "value": 0.210041756,
       "unit": "ns",
       "source": {
-        "device": "x86_64-simd-1t",
-        "isa": "x86_64 -march=x86-64-v3",
-        "toolchain": "weft-core clang 23 -O3",
-        "conditions": "single-core C ABI entry dispatch microbenchmark",
-        "benchmark": "tilelang_weft_bench.calibration/launch",
-        "error": "median of 8 runs, rel_iqr < 0.08"
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/vrgather_lmul1_ns",
+        "error": "rel_mad=0.26%, rel_iqr=1.78%, range=[0.209489, 0.214617], iters=16684126, n=9"
       }
     },
-    "sync": {
-      "value": 150.0,
-      "unit": "ns",
+    "avx_vnni_i8_ops_per_ns": {
+      "value": 461.001355,
+      "unit": "ops/ns",
       "source": {
-        "device": "x86_64-simd-1t",
-        "isa": "x86_64 -march=x86-64-v3",
-        "toolchain": "weft-core clang 23 -O3",
-        "conditions": "single-core barrier baseline",
-        "benchmark": "tilelang_weft_bench.calibration/sync",
-        "error": "median of 8 runs, rel_iqr < 0.08"
+        "device": "12th Gen Intel(R) Core(TM) i7-12700",
+        "isa": "x86_64 -mavx2 -mfma -mf16c -mavxvnni (VLEN=256)",
+        "toolchain": "clang version 23.0.0git (llvm-project 5f07f818b51b) + libomp",
+        "conditions": "affinity_1t=[0], affinity_mt=[0] (threads=1); footprints: private=16 KiB, mid=512 KiB, shared=128 MiB; CLOCK_MONOTONIC adaptive >=22ms/sample, n=9",
+        "benchmark": "tilelang_weft.calibration/avx_vnni_i8_ops_per_ns",
+        "error": "rel_mad=1.13%, rel_iqr=5.52%, range=[455.792, 485.004], iters=33554432, n=9"
       }
     }
   }

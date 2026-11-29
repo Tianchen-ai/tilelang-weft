@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import ctypes as ct
 from dataclasses import asdict
 import hashlib
@@ -13,10 +14,11 @@ import subprocess
 import sys
 import threading
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable, Mapping
 
 from runtime.cpu.binding.profile import IME1_VALID_CORES, K3_A100_AI_CORES
 from runtime.cpu.cache.files import build_directory
+from runtime.tile.binding.domain import evaluate_grid
 
 
 def _is_ccache_wrapper(path_str: str) -> bool:
@@ -426,3 +428,229 @@ class WeftCompiledArtifact:
     def export_native(self, directory: str | Path) -> Path:
         """Export standard weft_core NativeArtifact (kernel.so, kernel.h, manifest.json, kernel.native.json)."""
         return self.native_artifact.export(directory)
+
+
+_CANONICAL_PORT_ALIASES: dict[str, str] = {
+    "Weights": "W",
+    "Activation": "X",
+    "Output": "Y",
+    "Quantized": "Xq",
+    "Half": "Xh",
+    "Grid": "grid",
+    "Signs": "signs",
+    "Codebook": "codebook",
+    "Scale": "scale",
+    "HalfBits": "f16_bits",
+    "Powers": "powers",
+    "Query": "Q",
+    "Key": "K",
+    "Value": "V",
+}
+
+_SCALAR_BYTE_SIZE: dict[str, int] = {
+    "bool": 1,
+    "i1": 1,
+    "i8": 1,
+    "u8": 1,
+    "i16": 2,
+    "u16": 2,
+    "f16": 2,
+    "bf16": 2,
+    "i32": 4,
+    "u32": 4,
+    "f32": 4,
+    "i64": 8,
+    "u64": 8,
+    "f64": 8,
+}
+
+
+class MeasuredWeftCallable:
+    """RTLD_LOCAL measured callable satisfying `tilelang_weft_bench.compilerinfra_adapter`."""
+
+    def __init__(
+        self,
+        *,
+        abi: dict[str, Any],
+        aliases: dict[str, str],
+        row_ids: list[str],
+        default_winner_row_id: str | None,
+        invoke_fn: Callable[[list[int], str, int], None],
+    ) -> None:
+        self.abi = abi
+        self.aliases = aliases
+        self.row_ids = row_ids
+        self.default_winner_row_id = default_winner_row_id
+        self._invoke_fn = invoke_fn
+
+    def invoke(self, addresses: list[int], row_id: str, threads: int) -> None:
+        self._invoke_fn(addresses, row_id, threads)
+
+    def close(self) -> None:
+        return None
+
+
+def create_measured_callable(
+    *,
+    header: Mapping[str, Any],
+    payload: bytes,
+    case: Any,
+    profile: str,
+    threads: int,
+    work_dir: Path,
+    discover_fn: Callable[[tuple[int, ...]], Any],
+) -> MeasuredWeftCallable:
+    """Materialize a verified CIMEAS1 package into an executable `MeasuredWeftCallable`."""
+    _ = work_dir
+    pkg = json.loads(payload.decode("utf-8"))
+    if not isinstance(pkg, dict):
+        raise ValueError("TileLang-Weft CIMEAS1 payload must be a JSON object")
+
+    scope = tuple(sorted(os.sched_getaffinity(0)))
+    cpu_target, rv_profile, *_ = discover_fn(scope)
+    eff_threads = max(1, int(threads))
+    art = WeftCompiledArtifact(
+        pkg,
+        cpu_target,
+        scope,
+        eff_threads,
+        profile_hint=str(profile or rv_profile),
+    )
+    art._ensure_built()
+
+    single_abi: dict[str, Any] = copy.deepcopy(art.native_artifact.metadata.single_instance_abi)
+    implicit_dim_names = {
+        str(entry["name"])
+        for entry in (pkg.get("abi") or [])
+        if isinstance(entry, Mapping) and entry.get("kind") == "implicit_dim"
+    }
+    for arg in single_abi.get("arguments", ()):
+        if arg.get("kind") == "scalar" and arg.get("name") in implicit_dim_names:
+            arg["shape_parameter"] = True
+
+    declared_port_names: set[str] = set()
+    if case is not None:
+        try:
+            from weft_bench.workloads import ports as wb_ports
+
+            declared_port_names = {str(p.name) for p in wb_ports(case)}
+        except Exception:
+            declared_port_names = set()
+
+    aliases: dict[str, str] = dict(pkg.get("arguments") or {})
+    for arg in single_abi.get("arguments", ()):
+        aname = str(arg.get("name", ""))
+        if (
+            aname
+            and aname not in aliases
+            and aname not in declared_port_names
+            and aname in _CANONICAL_PORT_ALIASES
+        ):
+            aliases[aname] = _CANONICAL_PORT_ALIASES[aname]
+
+    row_grains: dict[str, int] = {}
+    pkg_row_ids: list[str] = []
+    for row_entry in pkg.get("rows") or ():
+        if isinstance(row_entry, Mapping) and "row_id" in row_entry:
+            rid = str(row_entry["row_id"])
+            pkg_row_ids.append(rid)
+            row_grains[rid] = max(1, int(row_entry.get("grain", pkg.get("work_grain", 1))))
+
+    decisions = header.get("decisions") or ()
+    multi = [
+        d for d in decisions if isinstance(d, Mapping) and len(d.get("rows") or ()) > 1
+    ]
+    if multi:
+        raw_rows = [str(r) for r in multi[0].get("rows") or ()]
+    elif pkg_row_ids:
+        raw_rows = pkg_row_ids
+    else:
+        raw_rows = ["0"]
+
+    seen_rows: set[str] = set()
+    row_ids: list[str] = []
+    for rid in raw_rows:
+        if rid not in seen_rows:
+            seen_rows.append if False else seen_rows.add(rid)
+            row_ids.append(rid)
+    if not row_ids:
+        row_ids = ["0"]
+
+    default_winner = row_ids[0] if len(row_ids) == 1 else None
+    args_meta = list(single_abi.get("arguments") or ())
+    shape_params = [str(s) for s in (single_abi.get("shape_parameters") or ())]
+    num_strides = sum(len(a.get("shape", ())) for a in args_meta if a.get("strided"))
+    grid_spec = list((pkg.get("domain") or {}).get("grid") or [1, 1, 1])
+    base_shape_map: dict[str, int] = {
+        str(k): int(v) for k, v in (getattr(case, "shape", None) or {}).items()
+    }
+    default_grain = max(1, int(pkg.get("work_grain", 1)))
+
+    def _invoke(addresses: list[int], row_id: str, run_threads: int) -> None:
+        cursor = 0
+        buf_ptrs: list[int] = []
+        scalar_vals: list[int] = []
+        symbols = dict(base_shape_map)
+
+        for arg in args_meta:
+            addr = int(addresses[cursor])
+            cursor += 1
+            if arg["kind"] in ("view", "pointer"):
+                buf_ptrs.append(addr)
+            else:
+                dt = str(arg.get("dtype", "f32"))
+                nbytes = _SCALAR_BYTE_SIZE.get(dt, 4)
+                cell = ct.c_int64(0)
+                if addr != 0:
+                    ct.memmove(ct.byref(cell), addr, nbytes)
+                sval = int(cell.value)
+                scalar_vals.append(sval)
+                if arg.get("shape_parameter"):
+                    symbols[str(arg["name"])] = sval
+
+        shape_vals: list[int] = []
+        for sym_name in shape_params:
+            addr = int(addresses[cursor])
+            cursor += 1
+            sval = (
+                int(ct.c_size_t.from_address(addr).value)
+                if addr != 0
+                else int(symbols.get(sym_name, 0))
+            )
+            shape_vals.append(sval)
+            symbols[sym_name] = sval
+
+        stride_vals: list[int] = []
+        for _ in range(num_strides):
+            addr = int(addresses[cursor])
+            cursor += 1
+            st_val = int(ct.c_size_t.from_address(addr).value) if addr != 0 else 1
+            stride_vals.append(st_val)
+
+        grid = evaluate_grid(grid_spec, symbols)
+        rid_key = str(row_id)
+        if rid_key in row_grains:
+            grain = row_grains[rid_key]
+        elif rid_key.startswith("g") and rid_key[1:].isdigit():
+            grain = max(1, int(rid_key[1:]))
+        else:
+            grain = default_grain
+
+        workers = int(run_threads) if run_threads > 0 else eff_threads
+        art.execute(
+            buf_ptrs,
+            scalar_vals,
+            shape_vals,
+            stride_vals,
+            grid,
+            grain=grain,
+            workers=workers,
+        )
+
+    return MeasuredWeftCallable(
+        abi=single_abi,
+        aliases=aliases,
+        row_ids=row_ids,
+        default_winner_row_id=default_winner,
+        invoke_fn=_invoke,
+    )
