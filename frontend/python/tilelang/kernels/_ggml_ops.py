@@ -623,12 +623,13 @@ def dot_scaled_lookup(weight, activation, total, rows, format, Grid, Signs, Code
         sign_indices = T.alloc_local((rows, 8, 32), "uint16")
         codes = T.alloc_local((rows, 8, 32), "int8")
         for r, g, lane in T.Parallel(rows, 8, 32):
-            k = g * 32 + lane
-            entry, payload = k // 4, k % 4
-            meta = metadata[r, entry // 8]
-            sidx = T.cast((meta >> T.uint32((entry % 8 // 2) * 7)) & T.uint32(127), "uint16")
-            grid_indices[r, g, lane] = T.cast(q[r, entry], "uint16") * T.uint16(4) + T.cast(payload, "uint16")
-            sign_indices[r, g, lane] = sidx * T.uint16(8) + T.cast((entry % 2) * 4 + payload, "uint16")
+            sub_e = lane // 4
+            entry = T.cast(g * 8 + sub_e, "uint32")
+            payload = T.cast(lane % 4, "uint16")
+            meta = T.cast(metadata[r, g], "uint32")
+            sidx = T.cast((meta >> T.uint32((sub_e // 2) * 7)) & T.uint32(127), "uint16")
+            grid_indices[r, g, lane] = T.cast(q[r, entry], "uint16") * T.uint16(4) + payload
+            sign_indices[r, g, lane] = sidx * T.uint16(8) + T.cast((sub_e % 2) * 4, "uint16") + payload
         selected = T.load(Grid, at=grid_indices, bounds="in_bounds")
         sign_vals = T.load(Signs, at=sign_indices, bounds="in_bounds")
         for r, g, lane in T.Parallel(rows, 8, 32):
@@ -670,17 +671,20 @@ def unpack_block256_i8(w, rows, format, grid, signs, codebook, HalfBits, codes, 
     if format in ("Q8_K", "TQ2_0"):
         for r in T.Parallel(rows):
             wd[r] = T.cast(w.ds[r] if format == "Q8_K" else w.d[r], "float32")
-            w_sc[r, 0] = 1
-        for r, k in T.Parallel(rows, 256):
-            codes[r, 0, k] = w.q[r, k] if format == "Q8_K" else (T.cast(w.q[r, k], "int8") - T.int8(1))
+        for r, g in T.Parallel(rows, 8):
+            w_sc[r, g] = 1
+        for r, g, k in T.Parallel(rows, 8, 32):
+            coord = T.cast(g * 32 + k, "uint8")
+            codes[r, g, k] = w.q[r, coord] if format == "Q8_K" else (T.cast(w.q[r, coord], "int8") - T.int8(1))
     elif format == "TQ1_0":
         digits = T.alloc_local((rows, 256), "uint2")
         ternary_digits(w, digits, rows)
         for r in T.Parallel(rows):
             wd[r] = T.cast(w.d[r], "float32")
-            w_sc[r, 0] = 1
-        for r, k in T.Parallel(rows, 256):
-            codes[r, 0, k] = T.cast(digits[r, k], "int8") - T.int8(1)
+        for r, g in T.Parallel(rows, 8):
+            w_sc[r, g] = 1
+        for r, g, k in T.Parallel(rows, 8, 32):
+            codes[r, g, k] = T.cast(digits[r, g * 32 + k], "int8") - T.int8(1)
     elif format == "Q2_K":
         for r in T.Parallel(rows):
             wd[r] = T.cast(w.d[r], "float32")
@@ -825,12 +829,13 @@ def unpack_block256_i8(w, rows, format, grid, signs, codebook, HalfBits, codes, 
         grid_indices = T.alloc_local((rows, 8, 32), "uint16")
         sign_indices = T.alloc_local((rows, 8, 32), "uint16")
         for r, g, lane in T.Parallel(rows, 8, 32):
-            k = g * 32 + lane
-            entry, payload = k // 4, k % 4
-            meta = w.metadata[r, entry // 8]
-            sidx = T.cast((meta >> T.uint32((entry % 8 // 2) * 7)) & T.uint32(127), "uint16")
-            grid_indices[r, g, lane] = T.cast(w.q[r, entry], "uint16") * T.uint16(4) + T.cast(payload, "uint16")
-            sign_indices[r, g, lane] = sidx * T.uint16(8) + T.cast((entry % 2) * 4 + payload, "uint16")
+            sub_e = lane // 4
+            entry = T.cast(g * 8 + sub_e, "uint32")
+            payload = T.cast(lane % 4, "uint16")
+            meta = T.cast(w.metadata[r, g], "uint32")
+            sidx = T.cast((meta >> T.uint32((sub_e // 2) * 7)) & T.uint32(127), "uint16")
+            grid_indices[r, g, lane] = T.cast(w.q[r, entry], "uint16") * T.uint16(4) + payload
+            sign_indices[r, g, lane] = sidx * T.uint16(8) + T.cast((sub_e % 2) * 4, "uint16") + payload
         selected = T.load(grid, at=grid_indices, bounds="in_bounds")
         sign_vals = T.load(signs, at=sign_indices, bounds="in_bounds")
         for r, g, lane in T.Parallel(rows, 8, 32):

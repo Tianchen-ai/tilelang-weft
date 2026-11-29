@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import ctypes as ct
-from dataclasses import asdict
+from dataclasses import asdict, replace as dc_replace
 import hashlib
 import json
 import os
@@ -157,6 +157,70 @@ def build_weft_options(data: Mapping[str, Any], cpu_target: Any) -> Any:
     if "pipeline_depth" in filtered:
         filtered["pipeline_depth"] = max(1, min(4, int(filtered["pipeline_depth"])))
     return WeftOptions(**filtered)
+
+
+def lower_and_emit_weft_task(
+    task_ir: str,
+    data: Mapping[str, Any],
+    cpu_target: Any,
+) -> tuple[Any, dict[str, Any], dict[str, Any], Any]:
+    """Lower and emit `task_ir` with schedule `weft_options` and conservative step-down fallback."""
+    from weft_core import compiler as weft_compiler
+
+    opts = build_weft_options(data, cpu_target)
+    try:
+        mod = weft_compiler.parse_module(task_ir)
+        mod.verify()
+        bindings = {**asdict(cpu_target), **asdict(opts)}
+        lowered, report = weft_compiler.lower(mod, bindings)
+        emitted = weft_compiler.emit(lowered)
+        return lowered, report, emitted, opts
+    except weft_compiler.CompilationError as initial_err:
+        if cpu_target.arch == "x86_64":
+            if getattr(opts, "pipeline_depth", 1) > 1:
+                opts = dc_replace(opts, pipeline_depth=1)
+                mod = weft_compiler.parse_module(task_ir)
+                mod.verify()
+                lowered, report = weft_compiler.lower(
+                    mod, {**asdict(cpu_target), **asdict(opts)}
+                )
+                emitted = weft_compiler.emit(lowered)
+                return lowered, report, emitted, opts
+            raise
+
+        cand_opts = opts
+        last_err: Exception = initial_err
+        for next_pd, next_unr, next_lm8 in (
+            (1, cand_opts.unroll, cand_opts.lmul_eighths),
+            (1, 1, cand_opts.lmul_eighths),
+            (1, 1, max(8, cand_opts.lmul_eighths // 2)),
+            (1, 1, 8),
+        ):
+            if (next_pd, next_unr, next_lm8) == (
+                cand_opts.pipeline_depth,
+                cand_opts.unroll,
+                cand_opts.lmul_eighths,
+            ):
+                continue
+            try_opts = dc_replace(
+                cand_opts,
+                pipeline_depth=next_pd,
+                unroll=next_unr,
+                lmul_eighths=next_lm8,
+                pointwise_issue_copies=1 if next_unr == 1 else min(4, next_unr),
+            )
+            try:
+                mod = weft_compiler.parse_module(task_ir)
+                mod.verify()
+                lowered, report = weft_compiler.lower(
+                    mod, {**asdict(cpu_target), **asdict(try_opts)}
+                )
+                emitted = weft_compiler.emit(lowered)
+                return lowered, report, emitted, try_opts
+            except weft_compiler.CompilationError as step_err:
+                last_err = step_err
+                continue
+        raise last_err
 
 
 def _split_last_top_level_comma(arg_str: str) -> tuple[str, str] | None:
@@ -505,8 +569,6 @@ class WeftCompiledArtifact:
             return cache_dir
 
     def _build_into(self, stage: Path, toolchain: Any) -> None:
-        from dataclasses import replace as dc_replace
-
         from weft_core import compiler as weft_compiler
         from weft_core.artifact import NativeArtifact
         from weft_core.launcher import single_instance_abi
@@ -514,54 +576,9 @@ class WeftCompiledArtifact:
         task_ir = str(self.data["task"])
         (stage / "task.weftir").write_text(task_ir, encoding="utf-8")
 
-        opts = build_weft_options(self.data, self.cpu_target)
-        try:
-            mod = weft_compiler.parse_module(task_ir)
-            mod.verify()
-            bindings = {**asdict(self.cpu_target), **asdict(opts)}
-            lowered, report = weft_compiler.lower(mod, bindings)
-        except weft_compiler.CompilationError:
-            if self.cpu_target.arch == "x86_64":
-                if getattr(opts, "pipeline_depth", 1) > 1:
-                    opts = dc_replace(opts, pipeline_depth=1)
-                    mod = weft_compiler.parse_module(task_ir)
-                    mod.verify()
-                    lowered, report = weft_compiler.lower(
-                        mod, {**asdict(self.cpu_target), **asdict(opts)}
-                    )
-                else:
-                    raise
-            else:
-                stepped_ok = False
-                cand_opts = opts
-                for next_pd, next_unr, next_lm8 in (
-                    (1, cand_opts.unroll, cand_opts.lmul_eighths),
-                    (1, 1, cand_opts.lmul_eighths),
-                    (1, 1, max(8, cand_opts.lmul_eighths // 2)),
-                    (1, 1, 8),
-                ):
-                    try_opts = dc_replace(
-                        cand_opts,
-                        pipeline_depth=next_pd,
-                        unroll=next_unr,
-                        lmul_eighths=next_lm8,
-                        pointwise_issue_copies=1 if next_unr == 1 else min(4, next_unr),
-                    )
-                    try:
-                        mod = weft_compiler.parse_module(task_ir)
-                        mod.verify()
-                        lowered, report = weft_compiler.lower(
-                            mod, {**asdict(self.cpu_target), **asdict(try_opts)}
-                        )
-                        opts = try_opts
-                        stepped_ok = True
-                        break
-                    except weft_compiler.CompilationError:
-                        continue
-                if not stepped_ok:
-                    raise
-
-        emitted = weft_compiler.emit(lowered)
+        lowered, report, emitted, opts = lower_and_emit_weft_task(
+            task_ir, self.data, self.cpu_target
+        )
         report["pipeline"].extend(emitted["compilation"]["pipeline"])
 
         abi = emitted["kernel"] if self.cpu_target.arch == "x86_64" else emitted["kernels"][0]

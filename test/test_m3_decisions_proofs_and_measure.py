@@ -1803,4 +1803,116 @@ def test_m4_holdout_affine_4111_prime_tail_and_all_candidates():
                     assert res["measurements"][0]["status"] == "passed"
 
 
+def test_m4_rvv_register_budget_and_staged_iq_prefill():
+    """Verify structural RVV register-budget column grouping, `emit()` step-down retry,
+    cross-VLEN (`128`/`256`/`1024`) compilation of decode/dot/rms_norm/prefill kernels,
+    and `T.stage` hoisting of `unpack_block256_i8` outside the `M=128` prefill loop.
+    """
+    from weft_core.target import CPUTarget
+    from tilelang.kernels import normalization
+    from tilelang.kernels.packed import _projection_col_rows, table_sizes
+
+    for compact_fmt in ("Q4_0", "Q4_1", "Q8_0", "Q8_1", "Q1_0", "IQ4_NL", "MXFP4", "NVFP4", "Q4_K", "Q6_K"):
+        enc = getattr(W.formats.ggml, compact_fmt)
+        gs, _, cs, _, _, ps = table_sizes(compact_fmt)
+        assert _projection_col_rows(4096, 4, enc, gs, cs, ps) == 4, compact_fmt
+
+    for single_col_fmt in (
+        "Q5_0",
+        "Q5_1",
+        "Q2_K",
+        "Q3_K",
+        "Q5_K",
+        "Q8_K",
+        "TQ1_0",
+        "TQ2_0",
+        "IQ1_S",
+        "IQ1_M",
+        "IQ2_XXS",
+        "IQ2_XS",
+        "IQ2_S",
+        "IQ3_XXS",
+        "IQ3_S",
+        "IQ4_XS",
+    ):
+        enc = getattr(W.formats.ggml, single_col_fmt)
+        gs, _, cs, _, _, ps = table_sizes(single_col_fmt)
+        assert _projection_col_rows(4096, 4, enc, gs, cs, ps) == 1, single_col_fmt
+
+    rvv_targets = {
+        "sg2044": (
+            CPUTarget(
+                "weft",
+                "riscv64",
+                "rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs",
+                "lp64d",
+                128,
+                "none",
+                None,
+            ),
+            PROFILES_6["sg2044"],
+        ),
+        "rvv-v100": (
+            CPUTarget(
+                "weft",
+                "riscv64",
+                "rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs_zfbfmin_zvfbfmin_zvfbfwma",
+                "lp64d",
+                256,
+                "none",
+                None,
+            ),
+            PROFILES_6["rvv-v100"],
+        ),
+        "k3-a100": (
+            CPUTarget(
+                "weft",
+                "riscv64",
+                "rv64gcv_zfh_zvfh_zicbop_zihintpause_zba_zbb_zbc_zbs",
+                "lp64d",
+                1024,
+                "spacemit-ime2",
+                None,
+            ),
+            PROFILES_6["k3-a100"],
+        ),
+    }
+
+    workloads = {
+        "iq1_m_decode": packed.projection(1, 4096, 4096, format="IQ1_M", activation="Q8_K", extreme_policy="extrema"),
+        "iq1_s_decode": packed.projection(1, 4096, 4096, format="IQ1_S", activation="Q8_K", extreme_policy="extrema"),
+        "q5_0_decode": packed.projection(1, 4096, 4096, format="Q5_0", activation="Q8_0"),
+        "iq3_xxs_dot": packed.vec_dot(1, 4096, format="IQ3_XXS", activation="Q8_K"),
+        "rms_norm": normalization.rms_norm(128, 4096),
+        "iq1_s_prefill": packed.projection(128, 4096, 4096, format="IQ1_S", activation="Q8_K", extreme_policy="extrema"),
+        "iq2_xxs_prefill": packed.projection(128, 4096, 4096, format="IQ2_XXS", activation="Q8_K", extreme_policy="extrema"),
+        "tq1_0_prefill": packed.projection(128, 4096, 4096, format="TQ1_0", activation="Q8_K", extreme_policy="extrema"),
+    }
+
+    lib = library_path()
+    with Compiler(lib) as base:
+        native_mod = base.runtime("weft", "launch.native")
+        for prof_name, (cpu_target, opts) in rvv_targets.items():
+            with base.derive({"exits": {"weft": {"options": opts}}}) as comp:
+                for wname, kern in workloads.items():
+                    pkg = json.loads(comp.compile(kern._root_bytes, exit="weft").decode("utf-8"))
+                    _low, _rep, emitted, _opts = native_mod.lower_and_emit_weft_task(
+                        pkg["task"], pkg, cpu_target
+                    )
+                    ic = emitted["intrinsic_c"]
+                    assert ic, f"{prof_name}:{wname}"
+                    if prof_name == "rvv-v100" and wname in ("iq1_s_prefill", "iq2_xxs_prefill"):
+                        # Verify `T.stage` keeps `unpack_block256_i8` outside the M=128 inner loop!
+                        for_positions = [
+                            idx for idx, ln in enumerate(ic.splitlines()) if "for (" in ln
+                        ]
+                        assert for_positions, f"{prof_name}:{wname}"
+                        last_for_line = ic.splitlines()[for_positions[-1]]
+                        assert "< (size_t)(128)" in last_for_line, last_for_line
+                        inner_tail = "\n".join(ic.splitlines()[for_positions[-1] + 1 :])
+                        assert "for (" not in inner_tail
+                        assert "__riscv_vle8_v_i8m8" in inner_tail
+                        assert "__riscv_vwmul_vv_i16m" in inner_tail
+
+
 

@@ -37,6 +37,35 @@ def _pick_chunks(tiles: int, max_chunks: int = 32) -> int:
     return 1
 
 
+def _projection_col_rows(
+    N: int,
+    requested_rows: int,
+    encoding,
+    grid_size: int,
+    codebook_size: int,
+    powers_size: int,
+) -> int:
+    """Derive register-safe column grouping from structural schema field/LUT properties.
+
+    Schemas with auxiliary 1-bit bit-planes (`qh`/`hmask`/`signs`), 2-bit sub-byte `q`
+    streams, 256-byte raw `q` superblocks, or 256-element superblock codebook/radix-3
+    expansions expand each row across 16..32 vector register groups on 32-register RVV
+    targets, so they use single-column grouping (`1`), while compact single-plane/short-block
+    schemas (`Q4_0`, `Q4_1`, `Q8_0`, `Q8_1`, `Q1_0`, `IQ4_NL`, `MXFP4`, `NVFP4`, `Q4_K`,
+    `Q6_K`) use `requested_rows`.
+    """
+    schema = encoding.schema
+    has_u1_aux_plane = any(f.dtype == "u1" and f.name != "q" for f in schema.fields)
+    has_sub4bit_q = any(f.name == "q" and f.dtype == "u2" for f in schema.fields)
+    has_superblock_lut = schema.elements >= 256 and (
+        grid_size > 0 or codebook_size > 0 or powers_size > 0
+    )
+    has_wide_superblock_q = schema.storage_bits >= 2048
+    if has_u1_aux_plane or has_sub4bit_q or has_superblock_lut or has_wide_superblock_q:
+        return 1
+    return requested_rows if N % requested_rows == 0 else 1
+
+
 @T.macro
 def accumulate(weight, activation_view, part, total, rows, format, partner, Grid, Signs, Codebook, Scale, HalfBits, Powers, single=False):
     if format == "Q4_K":
@@ -203,20 +232,16 @@ def projection(
     block = encoding.schema.elements
     act_elements = partner.schema.elements
     quant_chunk = 256 if act_elements == 256 else 32
-    col_rows = rows if N % rows == 0 else 1
+    grid_size, signs_size, codebook_size, scale_size, half_size, powers_size = table_sizes(format)
+    col_rows = _projection_col_rows(N, rows, encoding, grid_size, codebook_size, powers_size)
     num_chunks = _pick_chunks(N // col_rows)
     chunk_cols = N // num_chunks
     weight_bytes = K // block * (encoding.schema.storage_bits // 8)
     activation_bytes = K // act_elements * (partner.schema.storage_bits // 8)
-    grid_size, signs_size, codebook_size, scale_size, half_size, powers_size = table_sizes(format)
     short_affine = format in ("Q4_1", "Q5_1")
     k_affine = format in ("Q2_K", "Q4_K", "Q5_K")
     corr_grps = 16 if format == "Q2_K" else 8
-    grp_size_256 = (
-        256
-        if format in ("Q8_K", "TQ1_0", "TQ2_0")
-        else (16 if format in ("Q2_K", "Q3_K", "IQ1_M", "IQ2_XS", "IQ2_S") else 32)
-    )
+    grp_size_256 = 16 if format in ("Q2_K", "Q3_K", "IQ1_M", "IQ2_XS", "IQ2_S") else 32
     grps_256 = 256 // grp_size_256
 
     @T.prim_func
@@ -355,26 +380,49 @@ def projection(
                                     T.copy(z, o_sub[r_zero, col])
                                 with T.level.blocks(K, extent=256) as part:
                                     w = T.load(w_sub[col, part])
-                                    codes = T.alloc_local((col_rows, grps_256, grp_size_256), "int8")
-                                    w_sc = T.alloc_local((col_rows, grps_256), "int32")
-                                    wd = T.alloc_local((col_rows,), "float32")
-                                    dmin = T.alloc_local((col_rows,), "float32")
-                                    w_min = T.alloc_local((col_rows, corr_grps), "int32")
-                                    unpack_block256_i8(w, col_rows, format, grid, signs, codebook, HalfBits, codes, w_sc, wd, dmin, w_min)
+                                    codes_raw = T.alloc_local((col_rows, grps_256, grp_size_256), "int8")
+                                    w_sc_raw = T.alloc_local((col_rows, grps_256), "int32")
+                                    wd_raw = T.alloc_local((col_rows,), "float32")
+                                    dmin_raw = T.alloc_local((col_rows,), "float32")
+                                    w_min_raw = T.alloc_local((col_rows, corr_grps), "int32")
+                                    unpack_block256_i8(
+                                        w,
+                                        col_rows,
+                                        format,
+                                        grid,
+                                        signs,
+                                        codebook,
+                                        HalfBits,
+                                        codes_raw,
+                                        w_sc_raw,
+                                        wd_raw,
+                                        dmin_raw,
+                                        w_min_raw,
+                                    )
                                     with T.level.rows(M, group=1) as r_pt:
+                                        if col_rows * 256 <= 256:
+                                            codes = T.stage(codes_raw)
+                                            w_sc = T.stage(w_sc_raw)
+                                            wd = T.stage(wd_raw)
+                                            if k_affine:
+                                                dmin = T.stage(dmin_raw)
+                                                w_min = T.stage(w_min_raw)
+                                        else:
+                                            codes = codes_raw
+                                            w_sc = w_sc_raw
+                                            wd = wd_raw
+                                            if k_affine:
+                                                dmin = dmin_raw
+                                                w_min = w_min_raw
                                         act_blk = T.load(quantized[r_pt, part][0, :])
                                         subtotal = T.alloc_local((col_rows,), "int32")
-                                        if grps_256 == 1:
-                                            codes_2d = T.reshape(codes, (col_rows, 256))
-                                            T.reduce_dot(codes_2d, act_blk.q, subtotal, over="k", acc_dtype="int32", engine="vector")
-                                        else:
-                                            values = T.reshape(act_blk.q, (grps_256, grp_size_256))
-                                            products = T.alloc_local((col_rows, grps_256), "int32")
-                                            weighted = T.alloc_local((col_rows, grps_256), "int32")
-                                            T.reduce_dot(codes, values, products, over="lane", acc_dtype="int32", engine="vector")
-                                            for r, g in T.Parallel(col_rows, grps_256):
-                                                weighted[r, g] = products[r, g] * w_sc[r, g]
-                                            T.reduce_sum(weighted, subtotal, dim=1)
+                                        values = T.reshape(act_blk.q, (grps_256, grp_size_256))
+                                        products = T.alloc_local((col_rows, grps_256), "int32")
+                                        weighted = T.alloc_local((col_rows, grps_256), "int32")
+                                        T.reduce_dot(codes, values, products, over="lane", acc_dtype="int32", engine="vector")
+                                        for r, g in T.Parallel(col_rows, grps_256):
+                                            weighted[r, g] = products[r, g] * w_sc[r, g]
+                                        T.reduce_sum(weighted, subtotal, dim=1)
                                         if k_affine:
                                             corrs = T.alloc_local((col_rows, corr_grps), "int32")
                                             corr_sum = T.alloc_local((col_rows,), "int32")
