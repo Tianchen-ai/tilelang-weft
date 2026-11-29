@@ -74,7 +74,7 @@ struct BindTileSemanticsPass
         bindRef(op, tab::kFastMathSemanticAttr, "fast-math");
         bindRef(op, tab::kMatrixSemanticAttr, "matrix-arithmetic");
         setDenormalMode(op, target.numerical.defaultDenormal);
-      } else if (isa<tl::GemmOp>(op)) {
+      } else if (isa<tl::GemmOp, tl::DotOp>(op)) {
         bindRef(op, tab::kFpContractSemanticAttr, "fp-contract");
         bindRef(op, tab::kMatrixSemanticAttr, "matrix-arithmetic");
       }
@@ -120,7 +120,7 @@ struct CanonicalizeTilePass
                                          b.getStringAttr("ge"), axes, emptyAxes,
                                          axes);
     Value sel = b.create<tl::SelectOp>(loc, valTy, cond, posBranch, negBranch,
-                                       axes, axes, axes, axes);
+                                       axes, axes, axes, axes, StringAttr{});
     for (Value v : {absX, negAbs, expNeg, denom, posBranch, negBranch, sel})
       propagateNumericalFlags({srcOp}, v.getDefiningOp(), fallback);
     return sel;
@@ -144,7 +144,16 @@ struct CanonicalizeTilePass
       DenseI64ArrayAttr axes = op.getAxesAttr();
       DenseI64ArrayAttr emptyAxes = b.getDenseI64ArrayAttr({});
       Value repl;
-      if (kind == "relu") {
+      if (kind == "ceil") {
+        Value negIn =
+            b.create<tl::UnaryOp>(loc, valTy, x, b.getStringAttr("neg"), axes);
+        Value flr = b.create<tl::UnaryOp>(loc, valTy, negIn,
+                                          b.getStringAttr("floor"), axes);
+        repl = b.create<tl::UnaryOp>(loc, valTy, flr, b.getStringAttr("neg"),
+                                     axes);
+        for (Value v : {negIn, flr, repl})
+          propagateNumericalFlags({op}, v.getDefiningOp(), fallbackFm);
+      } else if (kind == "relu") {
         Value zero = emitFloatScalarConst(b, loc, elemTy, "0.0");
         repl = b.create<tl::BinaryOp>(loc, valTy, x, zero,
                                       b.getStringAttr("max"), axes, emptyAxes,
@@ -159,6 +168,26 @@ struct CanonicalizeTilePass
         repl = b.create<tl::BinaryOp>(loc, valTy, x, sig,
                                       b.getStringAttr("mul"), axes, axes, axes);
         propagateNumericalFlags({op}, repl.getDefiningOp(), fallbackFm);
+      } else if (kind == "softplus") {
+        Value zero = emitFloatScalarConst(b, loc, elemTy, "0.0");
+        Value one = emitFloatScalarConst(b, loc, elemTy, "1.0");
+        Value maxZero = b.create<tl::BinaryOp>(
+            loc, valTy, x, zero, b.getStringAttr("max"), axes, emptyAxes, axes);
+        Value absX =
+            b.create<tl::UnaryOp>(loc, valTy, x, b.getStringAttr("abs"), axes);
+        Value negAbs = b.create<tl::UnaryOp>(loc, valTy, absX,
+                                             b.getStringAttr("neg"), axes);
+        Value expNeg = b.create<tl::UnaryOp>(loc, valTy, negAbs,
+                                             b.getStringAttr("exp"), axes);
+        Value onePlus = b.create<tl::BinaryOp>(loc, valTy, one, expNeg,
+                                               b.getStringAttr("add"),
+                                               emptyAxes, axes, axes);
+        Value ln = b.create<tl::UnaryOp>(loc, valTy, onePlus,
+                                         b.getStringAttr("log"), axes);
+        repl = b.create<tl::BinaryOp>(loc, valTy, maxZero, ln,
+                                      b.getStringAttr("add"), axes, axes, axes);
+        for (Value v : {maxZero, absX, negAbs, expNeg, onePlus, ln, repl})
+          propagateNumericalFlags({op}, v.getDefiningOp(), fallbackFm);
       } else if (kind == "tanh") {
         Value zero = emitFloatScalarConst(b, loc, elemTy, "0.0");
         Value one = emitFloatScalarConst(b, loc, elemTy, "1.0");
@@ -186,7 +215,7 @@ struct CanonicalizeTilePass
                                              b.getStringAttr("ge"), axes,
                                              emptyAxes, axes);
         repl = b.create<tl::SelectOp>(loc, valTy, cond, mag, negMag, axes, axes,
-                                      axes, axes);
+                                      axes, axes, StringAttr{});
         for (Value v : {absX, scaled, expVal, num, den, mag, negMag, repl})
           propagateNumericalFlags({op}, v.getDefiningOp(), fallbackFm);
       } else if (kind == "log2") {
@@ -205,6 +234,35 @@ struct CanonicalizeTilePass
         return;
       }
       op.replaceAllUsesWith(repl);
+      op.erase();
+    }
+
+    // Preserve exact IEEE ordered compare+select semantics for floating-point
+    // min/max (matching NaN operand position and -0.0/+0.0 signbit) unless
+    // both nnan and nsz fastmath flags are active.
+    SmallVector<tl::BinaryOp, 16> floatMinMaxOps;
+    mod.walk([&](tl::BinaryOp op) {
+      StringRef k = op.getKind();
+      if ((k == "min" || k == "max") && isa<FloatType>(scalarElementOf(op.getType()))) {
+        auto req = mlir::arith::FastMathFlags::nnan | mlir::arith::FastMathFlags::nsz;
+        if (!hasFastMath(op, req, target.numerical))
+          floatMinMaxOps.push_back(op);
+      }
+    });
+    for (tl::BinaryOp op : floatMinMaxOps) {
+      OpBuilder b(op);
+      Location loc = op.getLoc();
+      StringRef pred = op.getKind() == "min" ? "lt" : "gt";
+      Type condTy = boolLikeType(op.getType());
+      auto cmp = b.create<tl::CompareOp>(
+          loc, condTy, op.getLhs(), op.getRhs(), b.getStringAttr(pred),
+          op.getLhsAxesAttr(), op.getRhsAxesAttr(), op.getOutAxesAttr());
+      auto sel = b.create<tl::SelectOp>(
+          loc, op.getType(), cmp.getRes(), op.getLhs(), op.getRhs(),
+          op.getOutAxesAttr(), op.getLhsAxesAttr(), op.getRhsAxesAttr(),
+          op.getOutAxesAttr(), StringAttr{});
+      propagateNumericalFlags({op}, sel, fallbackFm);
+      op.replaceAllUsesWith(sel.getRes());
       op.erase();
     }
 
@@ -299,6 +357,11 @@ LogicalResult verifyTileBoundary(ModuleOp mod, bool canonical) {
       }
       if (canonical && g.getAcc()) {
         g.emitError("canonical tl_tile.gemm must split accumulator addition");
+        ok = false;
+      }
+    } else if (auto d = dyn_cast<tl::DotOp>(op)) {
+      if (!d->getAttrOfType<DictionaryAttr>("ci.semantics")) {
+        d.emitError("missing bound ci.semantics on tl_tile.dot");
         ok = false;
       }
     }

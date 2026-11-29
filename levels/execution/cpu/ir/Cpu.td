@@ -38,4 +38,17 @@ def ContractOp : Op<Cpu_Dialect, "contract", [Pure]> {
   let results = (outs AnyRankedTensor:$res);
 }
 
+def DotOp : Op<Cpu_Dialect, "dot", [Pure]> {
+  let arguments = (ins AnyRankedTensor:$lhs,
+                       AnyRankedTensor:$rhs,
+                       DenseI64ArrayAttr:$lhs_axes,
+                       DenseI64ArrayAttr:$rhs_axes,
+                       DenseI64ArrayAttr:$out_axes,
+                       DenseI64ArrayAttr:$over,
+                       StrAttr:$acc_type,
+                       StrAttr:$engine,
+                       BoolAttr:$allow_subnormal_ftz);
+  let results = (outs AnyType:$res);
+}
+
 def EndOp : Op<Cpu_Dialect, "end", [Pure, ReturnLike, Terminator]> {}

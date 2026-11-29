@@ -16,12 +16,13 @@ inline constexpr std::string_view kMatrixSemanticAttr = "tl.matrix_arithmetic";
 
 inline constexpr bool isPrimitiveWeftUnary(std::string_view kind) {
   return kind == "neg" || kind == "abs" || kind == "exp" || kind == "exp2" ||
-         kind == "sqrt" || kind == "rsqrt" || kind == "log";
+         kind == "sqrt" || kind == "rsqrt" || kind == "log" || kind == "floor";
 }
 
 inline constexpr bool isSupportedImportedUnary(std::string_view kind) {
-  return isPrimitiveWeftUnary(kind) || kind == "relu" || kind == "sigmoid" ||
-         kind == "silu" || kind == "tanh" || kind == "log2";
+  return isPrimitiveWeftUnary(kind) || kind == "ceil" || kind == "relu" ||
+         kind == "sigmoid" || kind == "silu" || kind == "softplus" ||
+         kind == "tanh" || kind == "log2";
 }
 
 } // namespace tilelang_weft::abi::tile

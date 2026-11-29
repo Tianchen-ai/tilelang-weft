@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import ctypes as ct
 from dataclasses import dataclass
 import math
 import struct
 from typing import Any
 
-
-_DTYPE_SPECS: dict[str, tuple[str, int, Any]] = {
+_DTYPE_SPECS: dict[str, tuple[str, int, str]] = {
     "f32": ("float32", 4, "float32"),
     "f64": ("float64", 8, "float64"),
     "f16": ("float16", 2, "float16"),
@@ -22,7 +20,7 @@ _DTYPE_SPECS: dict[str, tuple[str, int, Any]] = {
     "u32": ("uint32", 4, "uint32"),
     "i64": ("int64", 8, "int64"),
     "u64": ("uint64", 8, "uint64"),
-    "i1": ("bool", 1, "bool"),
+    "i1": ("bool", 1, "bool_"),
 }
 
 _CANONICAL_DTYPE = {
@@ -66,6 +64,7 @@ _CANONICAL_DTYPE = {
     "u64": "u64",
     "ui64": "u64",
     "bool": "i1",
+    "bool_": "i1",
     "i1": "i1",
 }
 
@@ -103,8 +102,19 @@ def inspect_buffer(obj: Any) -> BoundBuffer:
         shape = tuple(int(d) for d in obj.shape)
         strides = tuple(int(s) for s in obj.stride())
         ptr = int(obj.data_ptr())
-        nbytes = int(obj.untyped_storage().nbytes()) if hasattr(obj, "untyped_storage") else math.prod(shape) * itemsize
+        nbytes = int(obj.numel()) * itemsize
         return BoundBuffer(obj, ptr, dt, itemsize, shape, strides, nbytes, "torch")
+
+    # Support custom TestTensor shim wrapping numpy ndarray (`obj._np_array` + `obj._tl_dtype`)
+    if hasattr(obj, "_np_array"):
+        arr = obj._np_array
+        override_dt = getattr(obj, "_tl_dtype", None)
+        dt = canonical_dtype(override_dt or str(arr.dtype))
+        _, itemsize, _ = _DTYPE_SPECS[dt]
+        shape = tuple(int(d) for d in arr.shape)
+        strides = tuple(int(s // itemsize) for s in arr.strides)
+        ptr = int(arr.ctypes.data)
+        return BoundBuffer(obj, ptr, dt, itemsize, shape, strides, int(arr.nbytes), "numpy")
 
     import numpy as np
 
@@ -132,6 +142,8 @@ def allocate_output(dtype: str, shape: tuple[int, ...], prefer_backend: str) -> 
 
 
 def pack_scalar_i64(value: Any, dtype: str) -> int:
+    if hasattr(value, "item") and callable(value.item):
+        value = value.item()
     dt = canonical_dtype(dtype)
     if dt == "f32":
         raw = struct.pack("<f", float(value)) + b"\x00\x00\x00\x00"
@@ -153,7 +165,6 @@ def pack_scalar_i64(value: Any, dtype: str) -> int:
 
 
 def compute_alias_groups(buffers: list[BoundBuffer | None]) -> list[int]:
-    """Assign positive alias group IDs to overlapping buffers, 0 when disjoint, -1 for scalars."""
     n = len(buffers)
     parent = list(range(n))
 

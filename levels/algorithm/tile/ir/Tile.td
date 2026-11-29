@@ -24,19 +24,47 @@ def ProgramOp : Op<Tile_Dialect, "program", [IsolatedFromAbove]> {
 
 def EncodingDeclOp : Op<Tile_Dialect, "encoding_decl", [Pure]> {
   let arguments = (ins StrAttr:$sym_name,
+                       StrAttr:$bit_order,
+                       StrAttr:$byte_order,
                        I64Attr:$alignment,
                        I64Attr:$elements,
                        I64Attr:$storage_bits,
                        ArrayAttr:$field_names,
                        ArrayAttr:$field_types,
-                       DenseI64ArrayAttr:$field_extents,
+                       ArrayAttr:$field_shapes,
                        ArrayAttr:$field_layouts,
                        DenseI64ArrayAttr:$field_bit_offsets,
-                       DenseI64ArrayAttr:$field_storage_bits);
+                       DenseI64ArrayAttr:$field_storage_bits,
+                       DenseI64ArrayAttr:$padding);
+}
+
+def DeriveDeclOp : Op<Tile_Dialect, "derive_decl", [Pure]> {
+  let arguments = (ins StrAttr:$sym_name,
+                       StrAttr:$source_family,
+                       StrAttr:$result_family,
+                       StrAttr:$layout_identity,
+                       ArrayAttr:$parameter_names,
+                       DenseI64ArrayAttr:$parameter_values,
+                       DenseI64ArrayAttr:$shape,
+                       DenseI64ArrayAttr:$axes,
+                       I64Attr:$rows,
+                       DenseI64ArrayAttr:$field_chunks);
 }
 
 def SymbolOp : Op<Tile_Dialect, "symbol", [Pure]> {
   let arguments = (ins StrAttr:$name);
+  let results = (outs Index:$res);
+}
+
+def LocalShapeOp : Op<Tile_Dialect, "local_shape", [Pure]> {
+  let arguments = (ins Index:$value,
+                       I64Attr:$id);
+  let results = (outs Index:$res);
+}
+
+def CeilDivUiOp : Op<Tile_Dialect, "ceildivui", [Pure]> {
+  let arguments = (ins Index:$lhs,
+                       Index:$rhs);
   let results = (outs Index:$res);
 }
 
@@ -46,8 +74,19 @@ def ViewDeclOp : Op<Tile_Dialect, "view_decl", [Pure]> {
                        StrAttr:$elem_dtype,
                        StrAttr:$encoding_kind,
                        StrAttr:$layout_id,
+                       DenseI64ArrayAttr:$encoding_params,
                        DenseI64ArrayAttr:$shape,
                        DenseI64ArrayAttr:$axes);
+  let results = (outs Index:$res);
+}
+
+def BindViewOp : Op<Tile_Dialect, "bind_view", [Pure]> {
+  let arguments = (ins Index:$ptr,
+                       Variadic<Index>:$dims_and_strides,
+                       I64Attr:$num_extents,
+                       I64Attr:$num_strides,
+                       StrAttr:$ptr_type,
+                       StrAttr:$view_type);
   let results = (outs Index:$res);
 }
 
@@ -55,6 +94,20 @@ def PtrDeclOp : Op<Tile_Dialect, "ptr_decl", [Pure]> {
   let arguments = (ins Index:$raw,
                        I64Attr:$slot,
                        StrAttr:$elem_dtype);
+  let results = (outs Index:$res);
+}
+
+def LocalAllocOp : Op<Tile_Dialect, "local_alloc", [MemoryEffects<[MemAlloc]>]> {
+  let arguments = (ins StrAttr:$elem_dtype,
+                       I64Attr:$elements,
+                       I64Attr:$alignment);
+  let results = (outs Index:$res);
+}
+
+def ExtentOp : Op<Tile_Dialect, "extent", [Pure]> {
+  let arguments = (ins Index:$handle,
+                       StrAttr:$handle_type,
+                       I64Attr:$axis);
   let results = (outs Index:$res);
 }
 
@@ -66,7 +119,15 @@ def ConstOp : Op<Tile_Dialect, "const", [Pure]> {
 def FillTileOp : Op<Tile_Dialect, "fill_tile", [Pure]> {
   let arguments = (ins AnyType:$scalar,
                        DenseI64ArrayAttr:$axes,
-                       OptionalAttr<StrAttr>:$residency);
+                       OptionalAttr<StrAttr>:$residency,
+                       OptionalAttr<StrAttr>:$elem_encoding);
+  let results = (outs AnyType:$res);
+}
+
+def EmptyOp : Op<Tile_Dialect, "empty", [Pure]> {
+  let arguments = (ins Variadic<Index>:$extents,
+                       DenseI64ArrayAttr:$axes,
+                       OptionalAttr<StrAttr>:$elem_encoding);
   let results = (outs AnyRankedTensor:$res);
 }
 
@@ -81,38 +142,61 @@ def SliceOp : Op<Tile_Dialect, "slice", [Pure]> {
   let arguments = (ins Index:$view,
                        Variadic<Index>:$indices,
                        ArrayAttr:$selectors,
-                       StrAttr:$elem_dtype,
-                       StrAttr:$encoding_kind,
-                       StrAttr:$layout_id,
-                       DenseI64ArrayAttr:$parent_shape,
-                       DenseI64ArrayAttr:$parent_axes,
-                       DenseI64ArrayAttr:$shape,
-                       DenseI64ArrayAttr:$axes);
+                       ArrayAttr:$index_types,
+                       StrAttr:$view_type,
+                       StrAttr:$slice_type);
   let results = (outs Index:$res);
 }
 
 def SubviewOp : Op<Tile_Dialect, "subview", [Pure]> {
   let arguments = (ins Index:$slice,
-                       Variadic<Index>:$offsets,
-                       StrAttr:$elem_dtype,
-                       StrAttr:$encoding_kind,
-                       StrAttr:$layout_id,
-                       DenseI64ArrayAttr:$parent_shape,
-                       DenseI64ArrayAttr:$extents,
-                       DenseI64ArrayAttr:$axes);
+                       Variadic<Index>:$dyn_operands,
+                       DenseI64ArrayAttr:$static_offsets,
+                       DenseI64ArrayAttr:$static_extents,
+                       StrAttr:$in_slice_type,
+                       StrAttr:$out_slice_type);
   let results = (outs Index:$res);
 }
 
 def AdmitOp : Op<Tile_Dialect, "admit", [MemoryEffects<[MemRead]>]> {
   let arguments = (ins Index:$slice,
-                       DenseI64ArrayAttr:$axes);
-  let results = (outs AnyRankedTensor:$res);
+                       StrAttr:$slice_type,
+                       DenseI64ArrayAttr:$axes,
+                       OptionalAttr<StrAttr>:$elem_encoding);
+  let results = (outs AnyType:$res);
 }
 
 def CommitOp : Op<Tile_Dialect, "commit", [MemoryEffects<[MemWrite]>]> {
-  let arguments = (ins AnyRankedTensor:$value,
+  let arguments = (ins AnyType:$value,
                        Index:$slice,
-                       DenseI64ArrayAttr:$val_axes);
+                       DenseI64ArrayAttr:$val_axes,
+                       StrAttr:$slice_type,
+                       OptionalAttr<StrAttr>:$cache_hint,
+                       OptionalAttr<StrAttr>:$elem_encoding);
+}
+
+def FieldOp : Op<Tile_Dialect, "field", [Pure]> {
+  let arguments = (ins AnyType:$owner,
+                       StrAttr:$name,
+                       StrAttr:$in_type,
+                       StrAttr:$out_type);
+  let results = (outs AnyType:$res);
+}
+
+def MaterializeOp : Op<Tile_Dialect, "materialize", [Pure]> {
+  let arguments = (ins AnyType:$input,
+                       DenseI64ArrayAttr:$axes,
+                       OptionalAttr<StrAttr>:$elem_encoding);
+  let results = (outs AnyType:$res);
+}
+
+def LookupOp : Op<Tile_Dialect, "lookup", [Pure]> {
+  let arguments = (ins AnyRankedTensor:$table,
+                       AnyType:$indices,
+                       DenseI64ArrayAttr:$table_axes,
+                       DenseI64ArrayAttr:$idx_axes,
+                       StrAttr:$bounds);
+  let results = (outs AnyType:$res);
 }
 
 def PtrLoadOp : Op<Tile_Dialect, "ptr_load", [MemoryEffects<[MemRead]>]> {
@@ -134,20 +218,47 @@ def PtrStoreOp : Op<Tile_Dialect, "ptr_store", [MemoryEffects<[MemWrite]>]> {
                        DenseI64ArrayAttr:$axes);
 }
 
+def PtrAtomicOp : Op<Tile_Dialect, "ptr_atomic", [MemoryEffects<[MemRead, MemWrite]>]> {
+  let arguments = (ins Index:$ptr,
+                       AnyType:$offsets,
+                       AnyType:$mask,
+                       AnyType:$value,
+                       AnyType:$compare,
+                       StrAttr:$elem_dtype,
+                       StrAttr:$kind,
+                       StrAttr:$ordering,
+                       DenseI64ArrayAttr:$axes);
+  let results = (outs AnyType:$res);
+}
+
 def ExtractOp : Op<Tile_Dialect, "extract", [Pure]> {
   let arguments = (ins AnyRankedTensor:$input,
-                       Variadic<Index>:$indices,
+                       Variadic<AnyType>:$indices,
                        DenseI64ArrayAttr:$in_axes,
                        ArrayAttr:$selectors,
-                       DenseI64ArrayAttr:$out_axes);
+                       ArrayAttr:$index_types,
+                       DenseI64ArrayAttr:$out_axes,
+                       OptionalAttr<StrAttr>:$elem_encoding);
   let results = (outs AnyType:$res);
+}
+
+def UpdateOp : Op<Tile_Dialect, "update", [Pure]> {
+  let arguments = (ins AnyRankedTensor:$orig,
+                       AnyType:$value,
+                       Variadic<AnyType>:$indices,
+                       DenseI64ArrayAttr:$orig_axes,
+                       DenseI64ArrayAttr:$val_axes,
+                       ArrayAttr:$index_types,
+                       ArrayAttr:$selectors);
+  let results = (outs AnyRankedTensor:$res);
 }
 
 def ReshapeOp : Op<Tile_Dialect, "reshape", [Pure]> {
   let arguments = (ins AnyRankedTensor:$input,
                        DenseI64ArrayAttr:$in_axes,
                        DenseI64ArrayAttr:$order,
-                       DenseI64ArrayAttr:$out_axes);
+                       DenseI64ArrayAttr:$out_axes,
+                       OptionalAttr<StrAttr>:$elem_encoding);
   let results = (outs AnyRankedTensor:$res);
 }
 
@@ -185,7 +296,8 @@ def SelectOp : Op<Tile_Dialect, "select", [Pure]> {
                        DenseI64ArrayAttr:$cond_axes,
                        DenseI64ArrayAttr:$true_axes,
                        DenseI64ArrayAttr:$false_axes,
-                       DenseI64ArrayAttr:$out_axes);
+                       DenseI64ArrayAttr:$out_axes,
+                       OptionalAttr<StrAttr>:$elem_encoding);
   let results = (outs AnyType:$res);
 }
 
@@ -196,6 +308,26 @@ def CastOp : Op<Tile_Dialect, "cast", [Pure]> {
   let results = (outs AnyType:$res);
 }
 
+def NarrowOp : Op<Tile_Dialect, "narrow", [Pure]> {
+  let arguments = (ins AnyType:$input,
+                       StrAttr:$rounding,
+                       BoolAttr:$saturate,
+                       DenseI64ArrayAttr:$axes);
+  let results = (outs AnyType:$res);
+}
+
+def BitcastOp : Op<Tile_Dialect, "bitcast", [Pure]> {
+  let arguments = (ins AnyType:$input,
+                       DenseI64ArrayAttr:$axes);
+  let results = (outs AnyType:$res);
+}
+
+def Fold2Op : Op<Tile_Dialect, "fold2", [Pure]> {
+  let arguments = (ins AnyRankedTensor:$input,
+                       DenseI64ArrayAttr:$axes);
+  let results = (outs AnyRankedTensor:$res);
+}
+
 def ReduceOp : Op<Tile_Dialect, "reduce", [Pure]> {
   let arguments = (ins AnyRankedTensor:$input,
                        StrAttr:$kind,
@@ -203,6 +335,16 @@ def ReduceOp : Op<Tile_Dialect, "reduce", [Pure]> {
                        DenseI64ArrayAttr:$in_axes,
                        DenseI64ArrayAttr:$out_axes);
   let results = (outs AnyType:$res);
+}
+
+def MacGroupsOp : Op<Tile_Dialect, "mac_groups", [Pure]> {
+  let arguments = (ins AnyRankedTensor:$lhs,
+                       AnyRankedTensor:$rhs,
+                       I64Attr:$group,
+                       DenseI64ArrayAttr:$lhs_axes,
+                       DenseI64ArrayAttr:$rhs_axes,
+                       DenseI64ArrayAttr:$out_axes);
+  let results = (outs AnyRankedTensor:$res);
 }
 
 def GemmOp : Op<Tile_Dialect, "gemm", [Pure]> {
@@ -218,27 +360,123 @@ def GemmOp : Op<Tile_Dialect, "gemm", [Pure]> {
   let results = (outs AnyRankedTensor:$res);
 }
 
+def DotOp : Op<Tile_Dialect, "dot", [Pure]> {
+  let arguments = (ins AnyRankedTensor:$lhs,
+                       AnyRankedTensor:$rhs,
+                       DenseI64ArrayAttr:$lhs_axes,
+                       DenseI64ArrayAttr:$rhs_axes,
+                       DenseI64ArrayAttr:$out_axes,
+                       DenseI64ArrayAttr:$over,
+                       StrAttr:$acc_type,
+                       StrAttr:$engine);
+  let results = (outs AnyType:$res);
+}
+
 def ForOp : Op<Tile_Dialect, "for"> {
   let arguments = (ins Index:$lb,
                        Index:$ub,
                        Index:$step,
                        Variadic<AnyType>:$inits,
                        ArrayAttr:$iter_axes,
-                       I64Attr:$num_stages);
+                       ArrayAttr:$iter_encodings,
+                       I64Attr:$num_stages,
+                       BoolAttr:$has_pipeline);
   let results = (outs Variadic<AnyType>:$results);
   let regions = (region SizedRegion<1>:$body);
 }
 
 def IfOp : Op<Tile_Dialect, "if"> {
   let arguments = (ins I1:$cond,
-                       ArrayAttr:$res_axes);
+                       ArrayAttr:$res_axes,
+                       ArrayAttr:$res_encodings);
   let results = (outs Variadic<AnyType>:$results);
   let regions = (region SizedRegion<1>:$thenRegion, AnyRegion:$elseRegion);
 }
 
 def YieldOp : Op<Tile_Dialect, "yield", [Pure, ReturnLike, Terminator]> {
   let arguments = (ins Variadic<AnyType>:$values,
-                       ArrayAttr:$val_axes);
+                       ArrayAttr:$val_axes,
+                       ArrayAttr:$val_encodings);
 }
+
+def DomainOp : Op<Tile_Dialect, "domain", [Pure]> {
+  let arguments = (ins Index:$parent,
+                       Index:$extent,
+                       Index:$part,
+                       Index:$mult,
+                       StrAttr:$parent_type,
+                       StrAttr:$domain_type);
+  let results = (outs Index:$res);
+}
+
+def LevelOp : Op<Tile_Dialect, "level"> {
+  let arguments = (ins Index:$domain,
+                       Variadic<AnyType>:$carried,
+                       StrAttr:$domain_type,
+                       StrAttr:$point_type,
+                       ArrayAttr:$carried_axes,
+                       ArrayAttr:$carried_encodings,
+                       ArrayAttr:$state_axes,
+                       ArrayAttr:$state_encodings,
+                       ArrayAttr:$staged_axes,
+                       ArrayAttr:$staged_encodings);
+  let results = (outs Variadic<AnyType>:$results);
+  let regions = (region SizedRegion<1>:$stateRegion,
+                        SizedRegion<1>:$stagedRegion,
+                        SizedRegion<1>:$bodyRegion);
+}
+
+def BirthsYieldOp : Op<Tile_Dialect, "births_yield", [Pure, ReturnLike, Terminator]> {
+  let arguments = (ins Variadic<AnyType>:$values,
+                       ArrayAttr:$val_axes,
+                       ArrayAttr:$val_encodings);
+}
+
+def HandoffOp : Op<Tile_Dialect, "handoff", [Pure, ReturnLike, Terminator]> {
+  let arguments = (ins Variadic<AnyType>:$values,
+                       ArrayAttr:$val_axes,
+                       ArrayAttr:$val_encodings);
+}
+
+def ScanOp : Op<Tile_Dialect, "scan", [Pure]> {
+  let arguments = (ins Variadic<AnyRankedTensor>:$inputs,
+                       I64Attr:$axis,
+                       BoolAttr:$reverse,
+                       ArrayAttr:$in_axes);
+  let results = (outs Variadic<AnyRankedTensor>:$results);
+  let regions = (region SizedRegion<1>:$body);
+}
+
+def ScanYieldOp : Op<Tile_Dialect, "scan_yield", [Pure, ReturnLike, Terminator]> {
+  let arguments = (ins Variadic<AnyType>:$values);
+}
+
+def ReduceRegionOp : Op<Tile_Dialect, "reduce_region", [Pure]> {
+  let arguments = (ins Variadic<AnyRankedTensor>:$inputs,
+                       I64Attr:$axis,
+                       ArrayAttr:$in_axes,
+                       ArrayAttr:$out_axes);
+  let results = (outs Variadic<AnyType>:$results);
+  let regions = (region SizedRegion<1>:$body);
+}
+
+def ReduceYieldOp : Op<Tile_Dialect, "reduce_yield", [Pure, ReturnLike, Terminator]> {
+  let arguments = (ins Variadic<AnyType>:$values);
+}
+
+def HelperOp : Op<Tile_Dialect, "helper"> {
+  let arguments = (ins StrAttr:$name,
+                       BoolAttr:$noinline,
+                       ArrayAttr:$res_types_str);
+  let results = (outs Variadic<AnyType>:$results);
+  let regions = (region SizedRegion<1>:$body);
+}
+
+def HelperReturnOp : Op<Tile_Dialect, "helper_return"> {
+  let arguments = (ins Variadic<AnyType>:$values,
+                       ArrayAttr:$val_types_str);
+}
+
+def HelperEndOp : Op<Tile_Dialect, "helper_end", [Pure, ReturnLike, Terminator]> {}
 
 def EndOp : Op<Tile_Dialect, "end", [Pure, ReturnLike, Terminator]> {}

@@ -12,7 +12,7 @@ namespace {
 
 uint64_t provenWeftValueAlignment(Value v) {
   if (Operation *def = v.getDefiningOp()) {
-    if (isa<tw::TaskNewOp>(def))
+    if (isa<tw::TaskNewOp, tw::TaskEmptyOp>(def))
       return 64;
     if (isa<tw::TaskAdmitOp, tw::TaskPtrLoadOp>(def)) {
       if (auto st = dyn_cast<ShapedType>(v.getType())) {
@@ -55,7 +55,7 @@ void registerWeftContracts(Unit &unit) {
     unit.implementations.push_back({std::move(c), COMPILERINFRA_SOURCE});
   };
 
-  // 1. Universal SIMD / RVV outer-product FMA contraction (Native tier).
+  // 1. Universal SIMD / RVV outer-product FMA & integer MAC contraction (Native tier).
   {
     ImplementationContract c;
     c.name = "weft-simd-fma";
@@ -63,11 +63,11 @@ void registerWeftContracts(Unit &unit) {
     c.symbol = "weft_kernel.outer_contract";
     c.source = ImplementationSource::Builtin;
     c.minimum = Reuse::Native;
-    c.operands = "2D dense/widened f32|f16|bf16|si8|ui8 tiles";
+    c.operands = "2D dense/widened float or integer tiles";
     c.layout = "arbitrary strided or contiguous 2D views with exact subview tails";
-    c.accumulator = "f32 or si32 Weft SIMD/RVV tile registers";
+    c.accumulator = "f32, f64, or si32 Weft SIMD/RVV tile registers";
     c.effects = "pure";
-    c.numerical = "IEEE-754 f32 FMA preserving subnormals unless FTZ permitted; exact si32 MAC";
+    c.numerical = "IEEE-754 f32/f64 FMA preserving subnormals unless FTZ permitted; exact si32 MAC";
     c.estimator = unit.qualify("ukernel-throughput");
     c.costParameters = {"vector", "read_1_private_bw"};
     c.available = [](const TargetProfile &p) -> llvm::Error {
@@ -82,12 +82,11 @@ void registerWeftContracts(Unit &unit) {
       if (!contract)
         return failure();
       StringRef acc = contract.getAccType();
-      return success(acc == "f32" || acc == "si32");
+      return success(acc == "f32" || acc == "f64" || acc == "si32");
     };
     c.typed = makeContractionTypedContract(
-        {ScalarTypeKind::F32, ScalarTypeKind::F16, ScalarTypeKind::BF16,
-         ScalarTypeKind::I8, ScalarTypeKind::UI8},
-        {ScalarTypeKind::F32, ScalarTypeKind::I32});
+        {ScalarTypeKind::AnyFloat, ScalarTypeKind::AnyInteger},
+        {ScalarTypeKind::F32, ScalarTypeKind::F64, ScalarTypeKind::I32});
     add(std::move(c));
   }
 
@@ -129,7 +128,7 @@ void registerWeftContracts(Unit &unit) {
     c.symbol = "weft_kernel.outer_contract";
     c.source = ImplementationSource::Builtin;
     c.minimum = Reuse::Vendor;
-    c.operands = "si8|ui8 x si8 -> si32 SpacemiT IME1 tiles";
+    c.operands = "integer tiles -> si32 SpacemiT IME1 tiles";
     c.layout = "2D integer tiles on SpacemiT X60 cores [0..3]";
     c.accumulator = "si32 SpacemiT IME1 matrix accumulator";
     c.effects = "pure";
@@ -146,8 +145,8 @@ void registerWeftContracts(Unit &unit) {
       auto contract = dyn_cast<tw::TaskContractOp>(op);
       return success(contract && contract.getAccType() == "si32");
     };
-    c.typed = makeContractionTypedContract(
-        {ScalarTypeKind::I8, ScalarTypeKind::UI8}, {ScalarTypeKind::I32});
+    c.typed = makeContractionTypedContract({ScalarTypeKind::AnyInteger},
+                                           {ScalarTypeKind::I32});
     add(std::move(c));
   }
 
@@ -159,7 +158,7 @@ void registerWeftContracts(Unit &unit) {
     c.symbol = "weft_kernel.outer_contract";
     c.source = ImplementationSource::Builtin;
     c.minimum = Reuse::Vendor;
-    c.operands = "f16|bf16|si8|ui8 -> f32|si32 SpacemiT IME2 tiles";
+    c.operands = "f16|bf16|integer -> f32|si32 SpacemiT IME2 tiles";
     c.layout = "2D tiles on SpacemiT A100 AI cores [8..15]";
     c.accumulator = "f32 or si32 SpacemiT IME2 matrix accumulator";
     c.effects = "pure";
@@ -180,8 +179,7 @@ void registerWeftContracts(Unit &unit) {
       return success(acc == "f32" || acc == "si32");
     };
     c.typed = makeContractionTypedContract(
-        {ScalarTypeKind::F16, ScalarTypeKind::BF16, ScalarTypeKind::I8,
-         ScalarTypeKind::UI8},
+        {ScalarTypeKind::F16, ScalarTypeKind::BF16, ScalarTypeKind::AnyInteger},
         {ScalarTypeKind::F32, ScalarTypeKind::I32});
     add(std::move(c));
   }

@@ -1,5 +1,7 @@
-"""GGML and packed block-format encodings namespace (populated in Milestone M2)."""
+"""Declarative storage formats (`tilelang.formats.ggml`)."""
 
 from __future__ import annotations
 
-__all__: list[str] = []
+from . import ggml as ggml
+
+__all__ = ["ggml"]

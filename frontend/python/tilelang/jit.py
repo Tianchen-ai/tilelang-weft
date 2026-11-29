@@ -1,17 +1,28 @@
-"""TileLang-Weft 2.0 JIT compilation, execution, and `NativeArtifact` export."""
+"""TileLang-Weft 2.0 JIT compilation, eager specialization, execution, and `NativeArtifact` export."""
 
 from __future__ import annotations
 
+import ast
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+import inspect
 import json
 import os
 from pathlib import Path
 import sys
+import textwrap
 import threading
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable
 
-from .language import PrimFunc, prim_func
+from .language import (
+    PrimFunc,
+    ScalarDType,
+    _capture_closure_value,
+    _extract_env,
+    _UNSERIALIZABLE,
+    prim_func,
+)
 
 
 def library_path(library: str | Path | None = None) -> Path:
@@ -69,7 +80,7 @@ def doctor(*, library: str | Path | None = None, configuration: dict[str, Any] |
 
 
 class JITKernel:
-    """Compiled or lazy-specializing TileLang-Weft 2.0 kernel."""
+    """Compiled or scope-specializing TileLang-Weft 2.0 kernel."""
 
     def __init__(
         self,
@@ -98,7 +109,7 @@ class JITKernel:
         if target not in ("weft", "cpu", "auto"):
             raise ValueError(f"unsupported TileLang-Weft target {target!r}; expected 'weft'")
         self.exit_name = "weft"
-        self.execution_backend = execution_backend or "weft"
+        self.execution_backend = execution_backend or "weft_native"
         self._lib_path = str(library_path(library))
         self._cfg_json = json.dumps(configuration, sort_keys=True) if configuration else ""
         self.pass_configs = dict(pass_configs or {})
@@ -117,23 +128,26 @@ class JITKernel:
         self._target_rt = self._compiler.runtime("weft", "binding.target").Target()
 
         self._lock = threading.RLock()
-        self._root_bytes: bytes | None = None
+        # Import AST -> Root MLIR eagerly so authoring errors surface immediately on factory invocation!
+        self._root_bytes: bytes = self._compiler.root_ir(self.prim_func.to_json_bytes())
         self._artifacts: dict[tuple[tuple[int, ...], int], Any] = {}
         self._last_artifact: Any = None
 
     @property
     def root_mlir(self) -> str:
-        with self._lock:
-            if self._root_bytes is None:
-                self._root_bytes = self._compiler.root_ir(self.prim_func.to_json_bytes())
-            return self._root_bytes.decode("utf-8")
+        return self._root_bytes.decode("utf-8")
+
+    @property
+    def artifact(self) -> Any:
+        art, _ = self._compile_for_scope()
+        return art
+
+    @property
+    def adapter(self) -> Any:
+        return SimpleNamespace(native=self.artifact.native_artifact)
 
     def _compile_for_scope(self, requested_threads: int = 0) -> tuple[Any, tuple[tuple[int, ...], int]]:
         with self._lock:
-            if self._root_bytes is None:
-                self._root_bytes = self._compiler.root_ir(self.prim_func.to_json_bytes())
-
-            # Inspect root_ir header cpu_num_threads if present in package later; query current CPU affinity first.
             key = self._target_rt.profile(requested_threads)
             art = self._artifacts.get(key)
             if art is None:
@@ -153,11 +167,13 @@ class JITKernel:
                 self._last_artifact = art
             return art, key
 
-    def get_kernel_source(self, kind: str = "weftir") -> str:
+    def get_kernel_source(self, kind: str = "target") -> str:
         art, _ = self._compile_for_scope()
         if kind == "host":
             return str(art.data["host"])
-        return str(art.data["task"])
+        if kind == "weftir":
+            return str(art.data["task"])
+        return art.target_source
 
     def export_native(self, directory: str | Path) -> Path:
         """Compile (if needed) and export a standalone `weft_core.artifact.NativeArtifact` directory."""
@@ -182,7 +198,6 @@ class JITKernel:
         user_abi = [abi[i] for i in user_indices]
         user_out_set = set(norm_user_out) if allocate_outs else set()
 
-        # 1. Inspect provided inputs first to resolve symbolic shapes & preferred backend ("torch" vs "numpy").
         prefer_backend = "numpy"
         bound_inputs: list[Any] = []
         in_cursor = 0
@@ -205,7 +220,6 @@ class JITKernel:
 
         symbols = self._domain_mod.resolve_symbols(user_abi, bound_inputs, user_out_set)
 
-        # 2. Build full ordered argument list (allocating outputs and filling implicit_dim scalars).
         full_buffers: list[Any] = []
         buf_ptrs: list[int] = []
         scalar_vals: list[int] = []
@@ -228,6 +242,9 @@ class JITKernel:
             else:
                 item = bound_inputs[in_pos]
                 in_pos += 1
+                if spec["kind"] == "shape_param":
+                    full_buffers.append(None)
+                    continue
                 if spec["kind"] in ("view", "pointer"):
                     bb = item
                 else:
@@ -266,6 +283,133 @@ class JITKernel:
         return None
 
 
+def _is_eager_kernel_ast(fn: Callable[..., Any]) -> bool:
+    """Return True when `fn` directly authors a kernel body (`with T.Kernel(...)`) without returning a nested `@T.prim_func`."""
+    try:
+        src = textwrap.dedent(inspect.getsource(fn))
+        tree = ast.parse(src)
+    except Exception:
+        return False
+    fdef = next((n for n in tree.body if isinstance(n, ast.FunctionDef)), None)
+    if fdef is None:
+        return False
+    if any(isinstance(st, ast.FunctionDef) for st in fdef.body):
+        return False
+    for node in ast.walk(fdef):
+        if isinstance(node, ast.With):
+            for item in node.items:
+                if isinstance(item.context_expr, ast.Call):
+                    cf = item.context_expr.func
+                    if (isinstance(cf, ast.Attribute) and cf.attr == "Kernel") or (
+                        isinstance(cf, ast.Name) and cf.id == "Kernel"
+                    ):
+                        return True
+    return False
+
+
+class EagerJITFunction:
+    """Eager `@tilelang.jit` callable caching compiled `JITKernel`s by `(constexprs, tensor_dtypes_ranks)`."""
+
+    def __init__(
+        self,
+        fn: Callable[..., Any],
+        common_kw: dict[str, Any],
+        caller_locals: dict[str, Any],
+    ) -> None:
+        self._fn = fn
+        self._common_kw = common_kw
+        self._caller_locals = caller_locals
+        self._sig = inspect.signature(fn)
+        self._src = textwrap.dedent(inspect.getsource(fn))
+        self._src_file = inspect.getsourcefile(fn) or "<tilelang>"
+        _, self._lineno = inspect.getsourcelines(fn)
+        self._base_env = _extract_env(fn)
+        for k, v in caller_locals.items():
+            if k not in self._base_env and k != fn.__name__:
+                cap = _capture_closure_value(v)
+                if cap is not _UNSERIALIZABLE:
+                    self._base_env[k] = cap
+
+        self._eval_ns = dict(getattr(fn, "__globals__", {}) or {})
+        self._eval_ns.update(caller_locals)
+        code = getattr(fn, "__code__", None)
+        if code is not None and getattr(fn, "__closure__", None):
+            for cname, cell in zip(code.co_freevars, fn.__closure__):
+                try:
+                    self._eval_ns[cname] = cell.cell_contents
+                except ValueError:
+                    pass
+
+        self._kernel_cache: dict[tuple[Any, ...], JITKernel] = {}
+        self._lock = threading.RLock()
+        self.__name__ = getattr(fn, "__name__", "eager_jit")
+        self.__wrapped__ = fn
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        bound = self._sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+
+        runtime_names: list[str] = []
+        runtime_args: list[Any] = []
+        param_specs: dict[str, Any] = {}
+        constexpr_env: dict[str, Any] = dict(self._base_env)
+        key_parts: list[Any] = []
+
+        for pname, param in self._sig.parameters.items():
+            val = bound.arguments[pname]
+            ann = param.annotation
+            if ann is not inspect.Parameter.empty and isinstance(ann, str):
+                ann = eval(ann, self._eval_ns)
+
+            is_buffer = hasattr(val, "shape") and hasattr(val, "dtype")
+            if is_buffer:
+                runtime_names.append(pname)
+                runtime_args.append(val)
+                dt_str = str(val.dtype).removeprefix("torch.")
+                rank = len(val.shape)
+                key_parts.append(("buf", pname, dt_str, rank))
+                if ann is not inspect.Parameter.empty:
+                    cap_ann = _capture_closure_value(ann)
+                    if cap_ann is not _UNSERIALIZABLE:
+                        param_specs[pname] = cap_ann
+            elif param.default is inspect.Parameter.empty and isinstance(ann, ScalarDType):
+                runtime_names.append(pname)
+                runtime_args.append(val)
+                param_specs[pname] = _capture_closure_value(ann)
+                key_parts.append(("sc", pname, ann.canonical))
+            else:
+                cap_v = _capture_closure_value(val)
+                if cap_v is _UNSERIALIZABLE:
+                    raise TypeError(f"unsupported constexpr argument {pname}={val!r}")
+                constexpr_env[pname] = cap_v
+                key_parts.append(("const", pname, json.dumps(cap_v, sort_keys=True)))
+
+        cache_key = tuple(key_parts)
+        with self._lock:
+            kern = self._kernel_cache.get(cache_key)
+            if kern is None:
+                tree = ast.parse(self._src)
+                fdef = next(n for n in tree.body if isinstance(n, ast.FunctionDef))
+                fdef.decorator_list = []
+                fdef.args.args = [a for a in fdef.args.args if a.arg in runtime_names]
+                fdef.args.defaults = []
+                fdef.args.kwonlyargs = []
+                fdef.args.kw_defaults = []
+                rewritten_src = ast.unparse(tree)
+                pf = PrimFunc(
+                    name=self.__name__,
+                    source=rewritten_src,
+                    source_loc=f"{self._src_file}:{self._lineno}",
+                    param_specs=param_specs,
+                    env=constexpr_env,
+                    orig_func=self._fn,
+                )
+                kern = JITKernel(pf, **self._common_kw)
+                self._kernel_cache[cache_key] = kern
+
+        return kern(*runtime_args)
+
+
 def compile(  # noqa: A001
     func: PrimFunc | Callable[..., Any],
     out_idx: list[int] | int | None = None,
@@ -296,7 +440,6 @@ def compile(  # noqa: A001
         fpmath_mode=fpmath_mode,
         denormal_fp_math=denormal_fp_math,
     )
-    # Trigger ahead-of-time compilation for the active CPU affinity immediately.
     kern._compile_for_scope()
     return kern
 
@@ -330,8 +473,13 @@ def jit(
     fpmath_mode: str | None = None,
     denormal_fp_math: str | None = None,
 ):
-    """Decorator supporting both direct `@T.prim_func` and parameterized kernel factories."""
+    """Decorator supporting direct `@T.prim_func`, parameterized factories, and eager dynamic kernels."""
     _ = (target_host, verbose)
+    caller_locals: dict[str, Any] = {}
+    frame = inspect.currentframe()
+    if frame is not None and frame.f_back is not None:
+        caller_locals = dict(frame.f_back.f_locals)
+
     common_kw = {
         "out_idx": out_idx,
         "execution_backend": execution_backend,
@@ -348,7 +496,9 @@ def jit(
         if hasattr(obj, "to_payload"):
             return JITKernel(obj, **common_kw)
 
-        # Check if `obj` is a factory function returning a `@T.prim_func` (`def gemm(M, N, K): @T.prim_func def main(...): ... return main`)
+        if callable(obj) and _is_eager_kernel_ast(obj):
+            return EagerJITFunction(obj, common_kw, caller_locals)
+
         cache: dict[tuple[Any, ...], JITKernel] = {}
         cache_lock = threading.RLock()
 
@@ -371,6 +521,7 @@ def jit(
 
         _factory_wrapper.__name__ = getattr(obj, "__name__", "jit_factory")
         _factory_wrapper.__wrapped__ = obj
+        _factory_wrapper._kernel_cache = cache  # type: ignore[attr-defined]
         return _factory_wrapper
 
     return _decorator if func is None else _decorator(func)

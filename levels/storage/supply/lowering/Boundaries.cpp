@@ -19,6 +19,16 @@ namespace ts = tilelang_weft::supply;
 
 namespace {
 
+int64_t dtypeByteSize(StringRef code) {
+  if (code == "f64" || code == "i64" || code == "u64")
+    return 8;
+  if (code == "f32" || code == "i32" || code == "u32")
+    return 4;
+  if (code == "f16" || code == "bf16" || code == "i16" || code == "u16")
+    return 2;
+  return 1;
+}
+
 struct FormSupplyPass
     : public PassWrapper<FormSupplyPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(FormSupplyPass)
@@ -68,11 +78,12 @@ struct StageSupplyPass
     getOperation().walk([&](ts::ProgramOp prog) {
       OpBuilder b(prog.getContext());
       int64_t maxStages = 1;
-      bool hasSharedHint = false;
+      bool hasStagedHint = false;
       prog.walk([&](tl::FillTileOp fill) {
         if (fill.getResidency() && *fill.getResidency() == "shared")
-          hasSharedHint = true;
+          hasStagedHint = true;
       });
+      prog.walk([&](tl::MaterializeOp) { hasStagedHint = true; });
       prog.walk([&](tl::ForOp loop) {
         int64_t s = loop.getNumStages();
         if (s < 0 || s > 4) {
@@ -80,12 +91,10 @@ struct StageSupplyPass
           bad = true;
           return;
         }
-        int64_t resolved = s == 0 ? 1 : s;
-        loop.setNumStagesAttr(b.getI64IntegerAttr(resolved));
-        maxStages = std::max(maxStages, resolved);
+        maxStages = std::max<int64_t>(maxStages, std::max<int64_t>(1, s));
       });
       prog.setResidencyAttr(
-          b.getStringAttr(hasSharedHint ? "l1-staged-ssa" : "streaming-direct"));
+          b.getStringAttr(hasStagedHint ? "l1-staged-ssa" : "streaming-direct"));
       prog.setPipelineStagesAttr(b.getI64IntegerAttr(maxStages));
     });
     if (bad)
@@ -109,12 +118,40 @@ struct AllocateSupplyPass
     getOperation().walk([&](ts::ProgramOp prog) {
       OpBuilder b(prog.getContext());
       int64_t arenaBytes = 0;
+      prog.walk([&](tl::LocalAllocOp alloc) {
+        int64_t align = std::max<int64_t>(1, alloc.getAlignment());
+        arenaBytes = ((arenaBytes + align - 1) / align) * align;
+        arenaBytes +=
+            std::max<int64_t>(1, alloc.getElements()) * dtypeByteSize(alloc.getElemDtype());
+      });
       if (arenaBytes > maxStack) {
         prog.emitError("allocated private arena exceeds target stack budget");
         bad = true;
         return;
       }
       prog.setArenaBytesAttr(b.getI64IntegerAttr(arenaBytes));
+
+      int64_t vecBits = cm ? std::max<int64_t>(128, cm->desc.vectorBits) : 256;
+      int64_t vecRegs = cm ? std::max<int64_t>(16, cm->desc.vectorRegisters) : 16;
+      prog.walk([&](tl::ForOp loop) {
+        if (!loop.getHasPipeline() || loop.getNumStages() <= 1)
+          return;
+        int64_t peakOpRegs = 0;
+        loop.getBody().walk([&](Operation *inner) {
+          for (Type rTy : inner->getResultTypes()) {
+            auto st = dyn_cast<ShapedType>(rTy);
+            if (!st || !st.hasStaticShape())
+              continue;
+            Type eTy = st.getElementType();
+            int64_t eBits = eTy.isIntOrFloat() ? eTy.getIntOrFloatBitWidth() : 32;
+            int64_t regs = (st.getNumElements() * std::max<int64_t>(8, eBits) + vecBits - 1) / vecBits;
+            peakOpRegs = std::max<int64_t>(peakOpRegs, regs);
+          }
+        });
+        if (peakOpRegs * loop.getNumStages() > vecRegs) {
+          loop.setNumStagesAttr(b.getI64IntegerAttr(1));
+        }
+      });
     });
     if (bad)
       signalPassFailure();

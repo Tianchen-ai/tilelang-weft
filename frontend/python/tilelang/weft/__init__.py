@@ -6,7 +6,10 @@ import os
 from pathlib import Path
 from typing import Iterable
 
+from .. import formats as formats
 from .. import language as language
+from . import frontend as frontend
+from . import kernels as kernels
 
 
 class _AffinityGuard:
@@ -34,7 +37,6 @@ def bind_cpus(cpus: Iterable[int]) -> _AffinityGuard:
 
     previous = set(os.sched_getaffinity(0))
 
-    # On SpacemiT K3 A100 AI cores [8..15], write PID to /proc/set_ai_thread BEFORE sched_setaffinity!
     ai_proc = Path("/proc/set_ai_thread")
     if set(cpu_tuple) <= set(range(8, 16)) and ai_proc.exists():
         try:
@@ -53,4 +55,4 @@ def target() -> str:
     return "weft"
 
 
-__all__ = ["bind_cpus", "language", "target"]
+__all__ = ["bind_cpus", "formats", "frontend", "kernels", "language", "target"]

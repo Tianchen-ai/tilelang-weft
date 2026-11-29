@@ -24,6 +24,16 @@ namespace tw = tilelang_weft::weft;
 namespace {
 
 std::string weftScalarFromDtypeCode(StringRef code) {
+  if (code == "u1")
+    return "ui1";
+  if (code == "u2")
+    return "ui2";
+  if (code == "i4")
+    return "si4";
+  if (code == "u4")
+    return "ui4";
+  if (code == "u6")
+    return "ui6";
   if (code == "i8")
     return "si8";
   if (code == "u8")
@@ -68,7 +78,7 @@ std::string cBaseTypeFromDtypeCode(StringRef code) {
     return "uint64_t";
   if (code == "i1")
     return "bool";
-  return "size_t";
+  return "uint8_t";
 }
 
 std::string joinI64List(ArrayRef<int64_t> vals) {
@@ -80,18 +90,20 @@ std::string joinI64List(ArrayRef<int64_t> vals) {
 }
 
 std::string formatWeftEncoding(StringRef elemDtype, StringRef encKind,
-                               StringRef layoutId) {
+                               StringRef layoutId,
+                               ArrayRef<int64_t> params = {}) {
   return ("!weft_kernel.encoding<\"" + elemDtype + "\", \"" + encKind +
-          "\", \"" + layoutId + "\", []>")
+          "\", \"" + layoutId + "\", " + joinI64List(params) + ">")
       .str();
 }
 
 std::string formatWeftShapedContainer(StringRef mnemonic, StringRef elemDtype,
                                       StringRef encKind, StringRef layoutId,
+                                      ArrayRef<int64_t> params,
                                       ArrayRef<int64_t> shape,
                                       ArrayRef<int64_t> axes) {
   return ("!weft_kernel." + mnemonic + "<" +
-          formatWeftEncoding(elemDtype, encKind, layoutId) + ", " +
+          formatWeftEncoding(elemDtype, encKind, layoutId, params) + ", " +
           joinI64List(shape) + ", " + joinI64List(axes) + ">")
       .str();
 }
@@ -108,7 +120,7 @@ std::string selectContractImplementation(tc::ContractOp op,
       target.features.count("zvfbfwma")) {
     return std::string(tilelang_weft::abi::weft::kImplRvvBf16Wma);
   }
-  if (acc == "si32" && lElem && lElem.isInteger(8)) {
+  if ((acc == "si32" || acc == "i32") && lElem && isa<IntegerType>(lElem)) {
     if (target.features.count("spacemit_ime2") &&
         target.reuse >= Reuse::Vendor)
       return std::string(tilelang_weft::abi::weft::kImplIme2Dot);
@@ -130,10 +142,28 @@ LogicalResult lowerBlockToWeft(
   OpBuilder b(&dstBlock, dstBlock.end());
   auto fallbackFm = target.numerical.defaultFastMath;
 
+  auto cloneSubRegion = [&](Region &srcReg, Region &dstReg) -> LogicalResult {
+    Block *nBlk = new Block();
+    dstReg.push_back(nBlk);
+    Block &sBlk = srcReg.front();
+    IRMapping subMap = map;
+    for (BlockArgument arg : sBlk.getArguments()) {
+      BlockArgument nArg = nBlk->addArgument(arg.getType(), arg.getLoc());
+      subMap.map(arg, nArg);
+    }
+    return lowerBlockToWeft(sBlk, *nBlk, subMap, symMap, target);
+  };
+
   for (Operation &op : srcBlock.getOperations()) {
     Location loc = op.getLoc();
+    if (isa<tl::EncodingDeclOp, tl::DeriveDeclOp>(op))
+      continue;
     if (isa<ts::EndOp>(op)) {
       b.create<tw::TaskEndOp>(loc);
+      continue;
+    }
+    if (isa<tl::HelperEndOp>(op)) {
+      b.create<tw::TaskHelperEndOp>(loc);
       continue;
     }
     if (auto sym = dyn_cast<tl::SymbolOp>(op)) {
@@ -143,12 +173,53 @@ LogicalResult lowerBlockToWeft(
       map.map(sym.getRes(), it->second);
       continue;
     }
+    if (auto ls = dyn_cast<tl::LocalShapeOp>(op)) {
+      auto nls = b.create<tw::TaskLocalShapeOp>(
+          loc, b.getIndexType(), map.lookup(ls.getValue()), ls.getIdAttr());
+      map.map(ls.getRes(), nls.getRes());
+      continue;
+    }
+    if (auto cd = dyn_cast<tl::CeilDivUiOp>(op)) {
+      auto ncd = b.create<tw::TaskCeilDivUiOp>(
+          loc, b.getIndexType(), map.lookup(cd.getLhs()),
+          map.lookup(cd.getRhs()));
+      map.map(cd.getRes(), ncd.getRes());
+      continue;
+    }
     if (auto vd = dyn_cast<tl::ViewDeclOp>(op)) {
       map.map(vd.getRes(), map.lookup(vd.getRaw()));
       continue;
     }
+    if (auto bv = dyn_cast<tl::BindViewOp>(op)) {
+      SmallVector<Value, 6> dsVals;
+      for (Value v : bv.getDimsAndStrides())
+        dsVals.push_back(map.lookup(v));
+      auto nbv = b.create<tw::TaskBindViewOp>(
+          loc, b.getIndexType(), map.lookup(bv.getPtr()), dsVals,
+          bv.getNumExtentsAttr(), bv.getNumStridesAttr(), bv.getPtrTypeAttr(),
+          bv.getViewTypeAttr());
+      map.map(bv.getRes(), nbv.getRes());
+      continue;
+    }
     if (auto pd = dyn_cast<tl::PtrDeclOp>(op)) {
       map.map(pd.getRes(), map.lookup(pd.getRaw()));
+      continue;
+    }
+    if (auto la = dyn_cast<tl::LocalAllocOp>(op)) {
+      std::string pTy =
+          "!weft_kernel.pointer<" + weftScalarFromDtypeCode(la.getElemDtype()) +
+          ">";
+      auto nla = b.create<tw::TaskLocalAllocOp>(
+          loc, b.getIndexType(), b.getStringAttr(pTy), la.getElementsAttr(),
+          la.getAlignmentAttr());
+      map.map(la.getRes(), nla.getRes());
+      continue;
+    }
+    if (auto ex = dyn_cast<tl::ExtentOp>(op)) {
+      auto nex = b.create<tw::TaskExtentOp>(
+          loc, b.getIndexType(), map.lookup(ex.getHandle()),
+          ex.getHandleTypeAttr(), ex.getAxisAttr());
+      map.map(ex.getRes(), nex.getRes());
       continue;
     }
     if (auto cst = dyn_cast<tl::ConstOp>(op)) {
@@ -157,10 +228,20 @@ LogicalResult lowerBlockToWeft(
       continue;
     }
     if (auto fill = dyn_cast<tl::FillTileOp>(op)) {
-      auto nw = b.create<tw::TaskNewOp>(loc, fill.getType(),
-                                        map.lookup(fill.getScalar()),
-                                        fill.getAxesAttr());
+      auto nw = b.create<tw::TaskNewOp>(
+          loc, fill.getType(), map.lookup(fill.getScalar()),
+          fill.getAxesAttr(), fill.getElemEncodingAttr());
       map.map(fill.getRes(), nw.getRes());
+      continue;
+    }
+    if (auto emp = dyn_cast<tl::EmptyOp>(op)) {
+      SmallVector<Value, 4> exts;
+      for (Value v : emp.getExtents())
+        exts.push_back(map.lookup(v));
+      auto ne = b.create<tw::TaskEmptyOp>(
+          loc, emp.getType(), exts, emp.getAxesAttr(),
+          emp.getElemEncodingAttr());
+      map.map(emp.getRes(), ne.getRes());
       continue;
     }
     if (auto iota = dyn_cast<tl::IotaOp>(op)) {
@@ -174,64 +255,58 @@ LogicalResult lowerBlockToWeft(
       SmallVector<Value, 4> idxVals;
       for (Value idx : sl.getIndices())
         idxVals.push_back(map.lookup(idx));
-      std::string vTy = formatWeftShapedContainer(
-          "view", sl.getElemDtype(), sl.getEncodingKind(), sl.getLayoutId(),
-          sl.getParentShape(), sl.getParentAxes());
-      std::string sTy = formatWeftShapedContainer(
-          "slice", sl.getElemDtype(), sl.getEncodingKind(), sl.getLayoutId(),
-          sl.getShape(), sl.getAxes());
       auto ns = b.create<tw::TaskSliceOp>(
           loc, b.getIndexType(), map.lookup(sl.getView()), idxVals,
-          sl.getSelectorsAttr(), b.getStringAttr(vTy), b.getStringAttr(sTy));
+          sl.getSelectorsAttr(), sl.getIndexTypesAttr(), sl.getViewTypeAttr(),
+          sl.getSliceTypeAttr());
       map.map(sl.getRes(), ns.getRes());
       continue;
     }
     if (auto sub = dyn_cast<tl::SubviewOp>(op)) {
-      SmallVector<Value, 4> offVals;
-      for (Value off : sub.getOffsets())
-        offVals.push_back(map.lookup(off));
-      std::string inSlTy = formatWeftShapedContainer(
-          "slice", sub.getElemDtype(), sub.getEncodingKind(), sub.getLayoutId(),
-          sub.getParentShape(), sub.getAxes());
-      std::string outSlTy = formatWeftShapedContainer(
-          "slice", sub.getElemDtype(), sub.getEncodingKind(), sub.getLayoutId(),
-          sub.getExtents(), sub.getAxes());
+      SmallVector<Value, 4> dynVals;
+      for (Value off : sub.getDynOperands())
+        dynVals.push_back(map.lookup(off));
       auto nsub = b.create<tw::TaskSubviewOp>(
-          loc, b.getIndexType(), map.lookup(sub.getSlice()), offVals,
-          sub.getExtentsAttr(), b.getStringAttr(inSlTy),
-          b.getStringAttr(outSlTy));
+          loc, b.getIndexType(), map.lookup(sub.getSlice()), dynVals,
+          sub.getStaticOffsetsAttr(), sub.getStaticExtentsAttr(),
+          sub.getInSliceTypeAttr(), sub.getOutSliceTypeAttr());
       map.map(sub.getRes(), nsub.getRes());
       continue;
     }
     if (auto adm = dyn_cast<tl::AdmitOp>(op)) {
-      Value slVal = map.lookup(adm.getSlice());
-      StringAttr slTyAttr;
-      if (auto *def = slVal.getDefiningOp()) {
-        if (auto tsub = dyn_cast<tw::TaskSubviewOp>(def))
-          slTyAttr = tsub.getOutSliceTypeAttr();
-        else if (auto tsl = dyn_cast<tw::TaskSliceOp>(def))
-          slTyAttr = tsl.getSliceTypeAttr();
-      }
-      if (!slTyAttr)
-        return adm.emitError("admit operand must come from slice or subview");
-      auto nadm = b.create<tw::TaskAdmitOp>(loc, adm.getType(), slVal, slTyAttr,
-                                            adm.getAxesAttr());
+      auto nadm = b.create<tw::TaskAdmitOp>(
+          loc, adm.getType(), map.lookup(adm.getSlice()),
+          adm.getSliceTypeAttr(), adm.getAxesAttr(), adm.getElemEncodingAttr());
       map.map(adm.getRes(), nadm.getRes());
       continue;
     }
     if (auto com = dyn_cast<tl::CommitOp>(op)) {
-      Value slVal = map.lookup(com.getSlice());
-      StringAttr slTyAttr;
-      if (auto *def = slVal.getDefiningOp()) {
-        if (auto tsub = dyn_cast<tw::TaskSubviewOp>(def))
-          slTyAttr = tsub.getOutSliceTypeAttr();
-        else if (auto tsl = dyn_cast<tw::TaskSliceOp>(def))
-          slTyAttr = tsl.getSliceTypeAttr();
-      }
-      if (!slTyAttr)
-        return com.emitError("commit slice must come from slice or subview");
-      b.create<tw::TaskCommitOp>(loc, map.lookup(com.getValue()), slVal,
-                                 com.getValAxesAttr(), slTyAttr);
+      b.create<tw::TaskCommitOp>(
+          loc, map.lookup(com.getValue()), map.lookup(com.getSlice()),
+          com.getValAxesAttr(), com.getSliceTypeAttr(), com.getCacheHintAttr(),
+          com.getElemEncodingAttr());
+      continue;
+    }
+    if (auto fld = dyn_cast<tl::FieldOp>(op)) {
+      auto nf = b.create<tw::TaskFieldOp>(
+          loc, fld.getType(), map.lookup(fld.getOwner()), fld.getNameAttr(),
+          fld.getInTypeAttr(), fld.getOutTypeAttr());
+      map.map(fld.getRes(), nf.getRes());
+      continue;
+    }
+    if (auto mat = dyn_cast<tl::MaterializeOp>(op)) {
+      auto nm = b.create<tw::TaskMaterializeOp>(
+          loc, mat.getType(), map.lookup(mat.getInput()), mat.getAxesAttr(),
+          mat.getElemEncodingAttr());
+      map.map(mat.getRes(), nm.getRes());
+      continue;
+    }
+    if (auto lkp = dyn_cast<tl::LookupOp>(op)) {
+      auto nl = b.create<tw::TaskLookupOp>(
+          loc, lkp.getType(), map.lookup(lkp.getTable()),
+          map.lookup(lkp.getIndices()), lkp.getTableAxesAttr(),
+          lkp.getIdxAxesAttr(), lkp.getBoundsAttr());
+      map.map(lkp.getRes(), nl.getRes());
       continue;
     }
     if (auto pl = dyn_cast<tl::PtrLoadOp>(op)) {
@@ -255,20 +330,46 @@ LogicalResult lowerBlockToWeft(
           b.getStringAttr(pTy), ps.getAxesAttr());
       continue;
     }
+    if (auto pa = dyn_cast<tl::PtrAtomicOp>(op)) {
+      std::string pTy =
+          "!weft_kernel.pointer<" + weftScalarFromDtypeCode(pa.getElemDtype()) +
+          ">";
+      auto npa = b.create<tw::TaskPtrAtomicOp>(
+          loc, pa.getType(), map.lookup(pa.getPtr()),
+          map.lookup(pa.getOffsets()), map.lookup(pa.getMask()),
+          map.lookup(pa.getValue()), map.lookup(pa.getCompare()),
+          b.getStringAttr(pTy), pa.getKindAttr(), pa.getOrderingAttr(),
+          pa.getAxesAttr());
+      map.map(pa.getRes(), npa.getRes());
+      continue;
+    }
     if (auto ext = dyn_cast<tl::ExtractOp>(op)) {
       SmallVector<Value, 4> idxVals;
       for (Value v : ext.getIndices())
         idxVals.push_back(map.lookup(v));
       auto next = b.create<tw::TaskExtractOp>(
           loc, ext.getType(), map.lookup(ext.getInput()), idxVals,
-          ext.getInAxesAttr(), ext.getSelectorsAttr(), ext.getOutAxesAttr());
+          ext.getInAxesAttr(), ext.getSelectorsAttr(), ext.getIndexTypesAttr(),
+          ext.getOutAxesAttr(), ext.getElemEncodingAttr());
       map.map(ext.getRes(), next.getRes());
+      continue;
+    }
+    if (auto upd = dyn_cast<tl::UpdateOp>(op)) {
+      SmallVector<Value, 4> idxVals;
+      for (Value v : upd.getIndices())
+        idxVals.push_back(map.lookup(v));
+      auto nupd = b.create<tw::TaskUpdateOp>(
+          loc, upd.getType(), map.lookup(upd.getOrig()),
+          map.lookup(upd.getValue()), idxVals, upd.getOrigAxesAttr(),
+          upd.getValAxesAttr(), upd.getIndexTypesAttr(),
+          upd.getSelectorsAttr());
+      map.map(upd.getRes(), nupd.getRes());
       continue;
     }
     if (auto rsh = dyn_cast<tl::ReshapeOp>(op)) {
       auto nr = b.create<tw::TaskReshapeOp>(
           loc, rsh.getType(), map.lookup(rsh.getInput()), rsh.getInAxesAttr(),
-          rsh.getOrderAttr(), rsh.getOutAxesAttr());
+          rsh.getOrderAttr(), rsh.getOutAxesAttr(), rsh.getElemEncodingAttr());
       map.map(rsh.getRes(), nr.getRes());
       continue;
     }
@@ -302,7 +403,7 @@ LogicalResult lowerBlockToWeft(
           loc, sel.getType(), map.lookup(sel.getCond()),
           map.lookup(sel.getTrueVal()), map.lookup(sel.getFalseVal()),
           sel.getCondAxesAttr(), sel.getTrueAxesAttr(), sel.getFalseAxesAttr(),
-          sel.getOutAxesAttr());
+          sel.getOutAxesAttr(), sel.getElemEncodingAttr());
       propagateNumericalFlags({sel}, ns, fallbackFm);
       map.map(sel.getRes(), ns.getRes());
       continue;
@@ -314,6 +415,25 @@ LogicalResult lowerBlockToWeft(
       map.map(cst.getRes(), nc.getRes());
       continue;
     }
+    if (auto nar = dyn_cast<tl::NarrowOp>(op)) {
+      auto nn = b.create<tw::TaskNarrowOp>(
+          loc, nar.getType(), map.lookup(nar.getInput()), nar.getRoundingAttr(),
+          nar.getSaturateAttr(), nar.getAxesAttr());
+      map.map(nar.getRes(), nn.getRes());
+      continue;
+    }
+    if (auto bc = dyn_cast<tl::BitcastOp>(op)) {
+      auto nbc = b.create<tw::TaskBitcastOp>(
+          loc, bc.getType(), map.lookup(bc.getInput()), bc.getAxesAttr());
+      map.map(bc.getRes(), nbc.getRes());
+      continue;
+    }
+    if (auto f2 = dyn_cast<tl::Fold2Op>(op)) {
+      auto nf2 = b.create<tw::TaskFold2Op>(
+          loc, f2.getType(), map.lookup(f2.getInput()), f2.getAxesAttr());
+      map.map(f2.getRes(), nf2.getRes());
+      continue;
+    }
     if (auto red = dyn_cast<tl::ReduceOp>(op)) {
       auto nr = b.create<tw::TaskReduceOp>(
           loc, red.getType(), map.lookup(red.getInput()), red.getKindAttr(),
@@ -322,11 +442,23 @@ LogicalResult lowerBlockToWeft(
       map.map(red.getRes(), nr.getRes());
       continue;
     }
+    if (auto mg = dyn_cast<tl::MacGroupsOp>(op)) {
+      auto nmg = b.create<tw::TaskMacGroupsOp>(
+          loc, mg.getType(), map.lookup(mg.getLhs()), map.lookup(mg.getRhs()),
+          mg.getGroupAttr(), mg.getLhsAxesAttr(), mg.getRhsAxesAttr(),
+          mg.getOutAxesAttr());
+      map.map(mg.getRes(), nmg.getRes());
+      continue;
+    }
     if (auto con = dyn_cast<tc::ContractOp>(op)) {
+      std::string accCode = weftScalarFromDtypeCode(con.getAccType());
       Type accMlirTy =
-          con.getAccType() == "f32"
+          accCode == "f32"
               ? Type(b.getF32Type())
-              : Type(IntegerType::get(b.getContext(), 32, IntegerType::Signed));
+              : (accCode == "f64"
+                     ? Type(b.getF64Type())
+                     : Type(IntegerType::get(b.getContext(), 32,
+                                             IntegerType::Signed)));
       std::string implId = selectContractImplementation(con, target);
       StringRef eng = con.getEngine();
       StringAttr engineAttr =
@@ -336,13 +468,26 @@ LogicalResult lowerBlockToWeft(
       auto nc = b.create<tw::TaskContractOp>(
           loc, con.getType(), map.lookup(con.getLhs()),
           map.lookup(con.getRhs()), con.getLhsAxesAttr(), con.getRhsAxesAttr(),
-          con.getOutAxesAttr(), con.getOverAttr(), con.getAccTypeAttr(),
+          con.getOutAxesAttr(), con.getOverAttr(), b.getStringAttr(accCode),
           TypeAttr::get(accMlirTy), engineAttr, con.getAllowSubnormalFtzAttr());
       nc->setAttr("ci.implementation", b.getStringAttr(implId));
       if (auto sem = con->getAttr("ci.semantics"))
         nc->setAttr("ci.semantics", sem);
       propagateNumericalFlags({con}, nc, fallbackFm);
       map.map(con.getRes(), nc.getRes());
+      continue;
+    }
+    if (auto dot = dyn_cast<tc::DotOp>(op)) {
+      std::string accCode = weftScalarFromDtypeCode(dot.getAccType());
+      auto nd = b.create<tw::TaskDotOp>(
+          loc, dot.getType(), map.lookup(dot.getLhs()),
+          map.lookup(dot.getRhs()), dot.getLhsAxesAttr(), dot.getRhsAxesAttr(),
+          dot.getOutAxesAttr(), dot.getOverAttr(), b.getStringAttr(accCode),
+          dot.getEngineAttr(), dot.getAllowSubnormalFtzAttr());
+      if (auto sem = dot->getAttr("ci.semantics"))
+        nd->setAttr("ci.semantics", sem);
+      propagateNumericalFlags({dot}, nd, fallbackFm);
+      map.map(dot.getRes(), nd.getRes());
       continue;
     }
     if (auto loop = dyn_cast<tl::ForOp>(op)) {
@@ -352,16 +497,9 @@ LogicalResult lowerBlockToWeft(
       auto nfor = b.create<tw::TaskForOp>(
           loc, loop.getResultTypes(), map.lookup(loop.getLb()),
           map.lookup(loop.getUb()), map.lookup(loop.getStep()), initVals,
-          loop.getIterAxesAttr(), loop.getNumStagesAttr());
-      Block *bodyBlk = new Block();
-      nfor.getBody().push_back(bodyBlk);
-      Block &srcBody = loop.getBody().front();
-      IRMapping bodyMap = map;
-      for (BlockArgument arg : srcBody.getArguments()) {
-        BlockArgument nArg = bodyBlk->addArgument(arg.getType(), arg.getLoc());
-        bodyMap.map(arg, nArg);
-      }
-      if (failed(lowerBlockToWeft(srcBody, *bodyBlk, bodyMap, symMap, target)))
+          loop.getIterAxesAttr(), loop.getIterEncodingsAttr(),
+          loop.getNumStagesAttr(), loop.getHasPipelineAttr());
+      if (failed(cloneSubRegion(loop.getBody(), nfor.getBody())))
         return failure();
       for (auto [oldR, newR] : llvm::zip(loop.getResults(), nfor.getResults()))
         map.map(oldR, newR);
@@ -370,19 +508,11 @@ LogicalResult lowerBlockToWeft(
     if (auto ifOp = dyn_cast<tl::IfOp>(op)) {
       auto nif = b.create<tw::TaskIfOp>(
           loc, ifOp.getResultTypes(), map.lookup(ifOp.getCond()),
-          ifOp.getResAxesAttr());
-      Block *thenBlk = new Block();
-      nif.getThenRegion().push_back(thenBlk);
-      IRMapping thenMap = map;
-      if (failed(lowerBlockToWeft(ifOp.getThenRegion().front(), *thenBlk,
-                                  thenMap, symMap, target)))
+          ifOp.getResAxesAttr(), ifOp.getResEncodingsAttr());
+      if (failed(cloneSubRegion(ifOp.getThenRegion(), nif.getThenRegion())))
         return failure();
       if (!ifOp.getElseRegion().empty()) {
-        Block *elseBlk = new Block();
-        nif.getElseRegion().push_back(elseBlk);
-        IRMapping elseMap = map;
-        if (failed(lowerBlockToWeft(ifOp.getElseRegion().front(), *elseBlk,
-                                    elseMap, symMap, target)))
+        if (failed(cloneSubRegion(ifOp.getElseRegion(), nif.getElseRegion())))
           return failure();
       }
       for (auto [oldR, newR] : llvm::zip(ifOp.getResults(), nif.getResults()))
@@ -393,7 +523,108 @@ LogicalResult lowerBlockToWeft(
       SmallVector<Value, 4> vals;
       for (Value v : yld.getValues())
         vals.push_back(map.lookup(v));
-      b.create<tw::TaskYieldOp>(loc, vals, yld.getValAxesAttr());
+      b.create<tw::TaskYieldOp>(loc, vals, yld.getValAxesAttr(),
+                                yld.getValEncodingsAttr());
+      continue;
+    }
+    if (auto dom = dyn_cast<tl::DomainOp>(op)) {
+      auto ndom = b.create<tw::TaskDomainOp>(
+          loc, b.getIndexType(), map.lookup(dom.getParent()),
+          map.lookup(dom.getExtent()), map.lookup(dom.getPart()),
+          map.lookup(dom.getMult()), dom.getParentTypeAttr(),
+          dom.getDomainTypeAttr());
+      map.map(dom.getRes(), ndom.getRes());
+      continue;
+    }
+    if (auto lvl = dyn_cast<tl::LevelOp>(op)) {
+      SmallVector<Value, 4> carriedVals;
+      for (Value v : lvl.getCarried())
+        carriedVals.push_back(map.lookup(v));
+      auto nlvl = b.create<tw::TaskLevelOp>(
+          loc, lvl.getResultTypes(), map.lookup(lvl.getDomain()), carriedVals,
+          lvl.getDomainTypeAttr(), lvl.getPointTypeAttr(),
+          lvl.getCarriedAxesAttr(), lvl.getCarriedEncodingsAttr(),
+          lvl.getStateAxesAttr(), lvl.getStateEncodingsAttr(),
+          lvl.getStagedAxesAttr(), lvl.getStagedEncodingsAttr());
+      if (failed(cloneSubRegion(lvl.getStateRegion(), nlvl.getStateRegion())) ||
+          failed(cloneSubRegion(lvl.getStagedRegion(), nlvl.getStagedRegion())) ||
+          failed(cloneSubRegion(lvl.getBodyRegion(), nlvl.getBodyRegion())))
+        return failure();
+      for (auto [oldR, newR] : llvm::zip(lvl.getResults(), nlvl.getResults()))
+        map.map(oldR, newR);
+      continue;
+    }
+    if (auto by = dyn_cast<tl::BirthsYieldOp>(op)) {
+      SmallVector<Value, 4> vals;
+      for (Value v : by.getValues())
+        vals.push_back(map.lookup(v));
+      b.create<tw::TaskBirthsYieldOp>(loc, vals, by.getValAxesAttr(),
+                                      by.getValEncodingsAttr());
+      continue;
+    }
+    if (auto ho = dyn_cast<tl::HandoffOp>(op)) {
+      SmallVector<Value, 4> vals;
+      for (Value v : ho.getValues())
+        vals.push_back(map.lookup(v));
+      b.create<tw::TaskHandoffOp>(loc, vals, ho.getValAxesAttr(),
+                                  ho.getValEncodingsAttr());
+      continue;
+    }
+    if (auto sc = dyn_cast<tl::ScanOp>(op)) {
+      SmallVector<Value, 4> inVals;
+      for (Value v : sc.getInputs())
+        inVals.push_back(map.lookup(v));
+      auto nsc = b.create<tw::TaskScanOp>(
+          loc, sc.getResultTypes(), inVals, sc.getAxisAttr(),
+          sc.getReverseAttr(), sc.getInAxesAttr());
+      if (failed(cloneSubRegion(sc.getBody(), nsc.getBody())))
+        return failure();
+      for (auto [oldR, newR] : llvm::zip(sc.getResults(), nsc.getResults()))
+        map.map(oldR, newR);
+      continue;
+    }
+    if (auto sy = dyn_cast<tl::ScanYieldOp>(op)) {
+      SmallVector<Value, 4> vals;
+      for (Value v : sy.getValues())
+        vals.push_back(map.lookup(v));
+      b.create<tw::TaskScanYieldOp>(loc, vals);
+      continue;
+    }
+    if (auto rr = dyn_cast<tl::ReduceRegionOp>(op)) {
+      SmallVector<Value, 4> inVals;
+      for (Value v : rr.getInputs())
+        inVals.push_back(map.lookup(v));
+      auto nrr = b.create<tw::TaskReduceRegionOp>(
+          loc, rr.getResultTypes(), inVals, rr.getAxisAttr(),
+          rr.getInAxesAttr(), rr.getOutAxesAttr());
+      if (failed(cloneSubRegion(rr.getBody(), nrr.getBody())))
+        return failure();
+      for (auto [oldR, newR] : llvm::zip(rr.getResults(), nrr.getResults()))
+        map.map(oldR, newR);
+      continue;
+    }
+    if (auto ry = dyn_cast<tl::ReduceYieldOp>(op)) {
+      SmallVector<Value, 4> vals;
+      for (Value v : ry.getValues())
+        vals.push_back(map.lookup(v));
+      b.create<tw::TaskReduceYieldOp>(loc, vals);
+      continue;
+    }
+    if (auto hlp = dyn_cast<tl::HelperOp>(op)) {
+      auto nhlp = b.create<tw::TaskHelperOp>(
+          loc, hlp.getResultTypes(), hlp.getNameAttr(), hlp.getNoinlineAttr(),
+          hlp.getResTypesStrAttr());
+      if (failed(cloneSubRegion(hlp.getBody(), nhlp.getBody())))
+        return failure();
+      for (auto [oldR, newR] : llvm::zip(hlp.getResults(), nhlp.getResults()))
+        map.map(oldR, newR);
+      continue;
+    }
+    if (auto hr = dyn_cast<tl::HelperReturnOp>(op)) {
+      SmallVector<Value, 4> vals;
+      for (Value v : hr.getValues())
+        vals.push_back(map.lookup(v));
+      b.create<tw::TaskHelperReturnOp>(loc, vals, hr.getValTypesStrAttr());
       continue;
     }
     return op.emitError("unhandled operation during LowerToWeft: ")
@@ -432,7 +663,6 @@ struct BindSupplyToWeftPass
       }
       const llvm::json::Array &abiArr = *parsedAbi->getAsArray();
 
-      // Collect ViewDeclOp / PtrDeclOp metadata per user slot.
       llvm::DenseMap<int64_t, tl::ViewDeclOp> viewDecls;
       llvm::DenseMap<int64_t, tl::PtrDeclOp> ptrDecls;
       sp.walk([&](tl::ViewDeclOp vd) { viewDecls[vd.getSlot()] = vd; });
@@ -444,16 +674,23 @@ struct BindSupplyToWeftPass
       SmallVector<int64_t, 8> userIndices;
       int64_t bufCounter = 0, scalarCounter = 0, totalStrideVals = 0;
 
+      ArrayRef<Attribute> srcArgNames = sp.getArgNames().getValue();
       ArrayRef<Attribute> accessAttrs = sp.getArgAccess().getValue();
       ArrayRef<int64_t> aliasVals = sp.getArgAliases();
       size_t numUser = abiArr.size();
       for (size_t i = 0; i < numUser; ++i) {
         const auto *obj = abiArr[i].getAsObject();
         StringRef kind = obj->getString("kind").value_or("view");
+        if (kind == "shape_param")
+          continue;
         StringRef dt = obj->getString("dtype").value_or("f32");
         StringRef accMode = cast<StringAttr>(accessAttrs[i]).getValue();
         bool writable = (accMode == "write" || accMode == "readwrite");
-        argNameAttrs.push_back(b.getStringAttr("a" + std::to_string(i)));
+        StringAttr origName =
+            i < srcArgNames.size()
+                ? cast<StringAttr>(srcArgNames[i])
+                : b.getStringAttr("a" + std::to_string(i));
+        argNameAttrs.push_back(origName);
         fullAccessAttrs.push_back(b.getStringAttr(accMode));
         fullAliases.push_back(aliasVals[i]);
 
@@ -467,7 +704,7 @@ struct BindSupplyToWeftPass
           tl::ViewDeclOp vd = it->second;
           std::string vTy = formatWeftShapedContainer(
               "view", vd.getElemDtype(), vd.getEncodingKind(), vd.getLayoutId(),
-              vd.getShape(), vd.getAxes());
+              vd.getEncodingParams(), vd.getShape(), vd.getAxes());
           argTypeAttrs.push_back(b.getStringAttr(vTy));
           std::string cBase = cBaseTypeFromDtypeCode(dt);
           userCTypes.push_back(
@@ -503,8 +740,13 @@ struct BindSupplyToWeftPass
       }
 
       SmallVector<Attribute, 4> stridedArgNames;
-      for (int64_t slot : sp.getStridedSlots())
-        stridedArgNames.push_back(b.getStringAttr("a" + std::to_string(slot)));
+      for (int64_t slot : sp.getStridedSlots()) {
+        if (slot >= 0 && static_cast<size_t>(slot) < srcArgNames.size())
+          stridedArgNames.push_back(srcArgNames[slot]);
+        else
+          stridedArgNames.push_back(
+              b.getStringAttr("a" + std::to_string(slot)));
+      }
 
       auto wp = b.create<tw::ProgramOp>(
           loc, b.getStringAttr(kernelSym), sp.getAbiJsonAttr(),
@@ -521,18 +763,28 @@ struct BindSupplyToWeftPass
       OpBuilder tb(taskRegBlk, taskRegBlk->end());
       sp.walk([&](tl::EncodingDeclOp ed) {
         tb.create<tw::EncodingDeclOp>(
-            ed.getLoc(), ed.getSymNameAttr(), ed.getAlignmentAttr(),
-            ed.getElementsAttr(), ed.getStorageBitsAttr(),
-            ed.getFieldNamesAttr(), ed.getFieldTypesAttr(),
-            ed.getFieldExtentsAttr(), ed.getFieldLayoutsAttr(),
-            ed.getFieldBitOffsetsAttr(), ed.getFieldStorageBitsAttr());
+            ed.getLoc(), ed.getSymNameAttr(), ed.getBitOrderAttr(),
+            ed.getByteOrderAttr(), ed.getAlignmentAttr(), ed.getElementsAttr(),
+            ed.getStorageBitsAttr(), ed.getFieldNamesAttr(),
+            ed.getFieldTypesAttr(), ed.getFieldShapesAttr(),
+            ed.getFieldLayoutsAttr(), ed.getFieldBitOffsetsAttr(),
+            ed.getFieldStorageBitsAttr(), ed.getPaddingAttr());
+      });
+      sp.walk([&](tl::DeriveDeclOp dd) {
+        tb.create<tw::DeriveDeclOp>(
+            dd.getLoc(), dd.getSymNameAttr(), dd.getSourceFamilyAttr(),
+            dd.getResultFamilyAttr(), dd.getLayoutIdentityAttr(),
+            dd.getParameterNamesAttr(), dd.getParameterValuesAttr(),
+            dd.getShapeAttr(), dd.getAxesAttr(), dd.getRowsAttr(),
+            dd.getFieldChunksAttr());
       });
 
       auto tk = tb.create<tw::TaskKernelOp>(
           loc, tb.getStringAttr(kernelSym), sp.getSourceLocAttr(),
           tb.getArrayAttr(argNameAttrs), tb.getArrayAttr(argTypeAttrs),
-          tb.getArrayAttr(fullAccessAttrs), tb.getDenseI64ArrayAttr(fullAliases),
-          sp.getShapeSymbolsAttr(), tb.getArrayAttr(stridedArgNames));
+          tb.getArrayAttr(fullAccessAttrs),
+          tb.getDenseI64ArrayAttr(fullAliases), sp.getShapeSymbolsAttr(),
+          tb.getArrayAttr(stridedArgNames));
       if (auto dm = sp->getAttr("denormal-fp-math"))
         tk->setAttr("denormal-fp-math", dm);
 
@@ -550,8 +802,8 @@ struct BindSupplyToWeftPass
         BlockArgument sArg = tkBody->addArgument(tb.getIndexType(), loc);
         symMap[sName] = sArg;
       }
-      // Root domain block argument (emitted at BeginBlock in PrintRule::local).
-      tkBody->addArgument(tb.getIndexType(), loc);
+      BlockArgument rootDomArg = tkBody->addArgument(tb.getIndexType(), loc);
+      symMap["__root_domain__"] = rootDomArg;
 
       if (failed(lowerBlockToWeft(srcBody, *tkBody, map, symMap, target))) {
         signalPassFailure();

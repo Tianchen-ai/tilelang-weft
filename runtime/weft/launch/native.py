@@ -49,7 +49,6 @@ def _clang_has_stddef(clang_bin: str) -> bool:
 
 
 def _discover_clang_resource_dir() -> str | None:
-    # 1. Check non-ccache clang in PATH.
     sys_clang = _find_non_ccache_executable("clang")
     if sys_clang:
         try:
@@ -61,7 +60,6 @@ def _discover_clang_resource_dir() -> str | None:
         except Exception:
             pass
 
-    # 2. Check sibling SDK directories relative to sys.prefix (e.g. .local/deps/*/lib/clang/*).
     deps_root = Path(sys.prefix).resolve().parent / "deps"
     if deps_root.is_dir():
         for cand in sorted(deps_root.glob("*/lib/clang/*"), reverse=True):
@@ -112,7 +110,6 @@ def resolve_weft_toolchain(cpu_target: Any):
     if runtime_files:
         cfg["runtime_files"] = runtime_files
 
-    # Sanitize PATH temporarily so gcc/binutils lookups inside Toolchain.resolve skip ccache dirs.
     orig_path = os.environ.get("PATH", "")
     clean_dirs = [
         d for d in orig_path.split(os.pathsep) if d and "ccache" not in Path(d).parts
@@ -151,6 +148,45 @@ class WeftCompiledArtifact:
         self._entry_fn: Any = None
         self._error_fn: Any = None
         self._cache_dir: Path | None = None
+        self._native_loaded: Any = None
+
+    @property
+    def semantic_ir(self) -> str:
+        return str(self.data["task"])
+
+    @property
+    def physical_ir(self) -> str:
+        cache_dir = self._ensure_built()
+        for cand in ("kernel.x86ir", "kernel.riscvir", "diag.x86ir", "diag.riscvir"):
+            p = cache_dir / "task_artifact" / cand
+            if p.is_file():
+                return p.read_text(encoding="utf-8")
+        p2 = cache_dir / "lowered_physical.ir"
+        if p2.is_file():
+            return p2.read_text(encoding="utf-8")
+        return ""
+
+    @property
+    def target_source(self) -> str:
+        cache_dir = self._ensure_built()
+        p = cache_dir / "target_emitted.src"
+        if p.is_file():
+            return p.read_text(encoding="utf-8")
+        for cand in ("kernel.llir", "kernel.c"):
+            p_cand = cache_dir / "task_artifact" / cand
+            if p_cand.is_file():
+                return p_cand.read_text(encoding="utf-8")
+        return str(self.data["task"])
+
+    @property
+    def native_artifact(self) -> Any:
+        with self._lock:
+            if self._native_loaded is None:
+                from weft_core.artifact import NativeArtifact
+
+                cache_dir = self._ensure_built()
+                self._native_loaded = NativeArtifact.load(cache_dir / "task_artifact")
+            return self._native_loaded
 
     def _ensure_built(self) -> Path:
         with self._lock:
@@ -161,7 +197,7 @@ class WeftCompiledArtifact:
 
             toolchain = resolve_weft_toolchain(self.cpu_target)
             identity = {
-                "schema": "tilelang-weft-v2-host-v1",
+                "schema": "tilelang-weft-v2-host-v2",
                 "target": asdict(self.cpu_target),
                 "weft_compiler": weft_compiler.identity(),
                 "toolchain": toolchain.identity,
@@ -230,6 +266,9 @@ class WeftCompiledArtifact:
         abi = emitted["kernel"] if self.cpu_target.arch == "x86_64" else emitted["kernels"][0]
         src = emitted["llvm_ir"] if self.cpu_target.arch == "x86_64" else emitted["intrinsic_c"]
 
+        (stage / "lowered_physical.ir").write_text(str(lowered), encoding="utf-8")
+        (stage / "target_emitted.src").write_text(str(src), encoding="utf-8")
+
         used_exts = set(abi.get("used_extensions") or ())
         allowed_exts: set[str] = set()
         if self.cpu_target.arch == "riscv64":
@@ -247,12 +286,15 @@ class WeftCompiledArtifact:
                 f"unavailable on pinned CPU scope {self.scope}"
             )
 
+        single_abi = single_instance_abi(abi)
+        single_abi.setdefault("bindings", {})
+
         metadata = {
             **asdict(opts),
             "target": self.cpu_target,
             "producer": "tilelang",
             "kernel_abi": abi,
-            "single_instance_abi": single_instance_abi(abi),
+            "single_instance_abi": single_abi,
             "compilation": report,
             "source_bindings": {},
             "required_extensions": tuple(sorted(used_exts)),
@@ -270,7 +312,6 @@ class WeftCompiledArtifact:
         native = NativeArtifact.create(binary, SimpleNamespace(**metadata), diag_files)
         native.export(stage / "task_artifact")
 
-        # Create a uniquely named symlink/copy for host.so linkage while keeping task_artifact intact for export_native!
         pkg_hash = hashlib.sha256(json.dumps(self.data, sort_keys=True).encode("utf-8")).hexdigest()[:16]
         task_lib_dir = stage / "task"
         task_lib_dir.mkdir()
@@ -384,8 +425,4 @@ class WeftCompiledArtifact:
 
     def export_native(self, directory: str | Path) -> Path:
         """Export standard weft_core NativeArtifact (kernel.so, kernel.h, manifest.json, kernel.native.json)."""
-        from weft_core.artifact import NativeArtifact
-
-        cache_dir = self._ensure_built()
-        loaded = NativeArtifact.load(cache_dir / "task_artifact")
-        return loaded.export(directory)
+        return self.native_artifact.export(directory)

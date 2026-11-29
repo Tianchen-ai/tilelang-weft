@@ -76,6 +76,22 @@ struct FormCpuCohortPass
         g.replaceAllUsesWith(contract.getRes());
         g.erase();
       }
+
+      SmallVector<tl::DotOp, 8> dots;
+      cohort.walk([&](tl::DotOp d) { dots.push_back(d); });
+      for (tl::DotOp d : dots) {
+        OpBuilder db(d);
+        bool ftz = allowsSubnormalFlush(d, target.numerical);
+        auto dot = db.create<tc::DotOp>(
+            d.getLoc(), d.getType(), d.getLhs(), d.getRhs(), d.getLhsAxesAttr(),
+            d.getRhsAxesAttr(), d.getOutAxesAttr(), d.getOverAttr(),
+            d.getAccTypeAttr(), d.getEngineAttr(), db.getBoolAttr(ftz));
+        if (auto sem = d->getAttr("ci.semantics"))
+          dot->setAttr("ci.semantics", sem);
+        propagateNumericalFlags({d}, dot, target.numerical.defaultFastMath);
+        d.replaceAllUsesWith(dot.getRes());
+        d.erase();
+      }
       prog.erase();
     }
   }
@@ -94,8 +110,6 @@ struct DecideCpuCohortPass
     ModuleOp mod = getOperation();
     const auto *cm = target.services.get<tc::CpuMachine>();
     int64_t workers = cm ? std::max<int64_t>(1, cm->desc.workers) : 1;
-    bool hasMatrixHw =
-        cm && (cm->desc.hasIme1 || cm->desc.hasIme2 || cm->desc.hasAmx);
 
     bool failedDecide = false;
     mod.walk([&](tc::CohortOp cohort) {
@@ -110,21 +124,14 @@ struct DecideCpuCohortPass
       os << llvm::json::Value(std::move(rows));
       cohort.setTuningRowsJsonAttr(b.getStringAttr(rowsStr));
 
-      cohort.walk([&](tc::ContractOp c) {
-        StringRef eng = c.getEngine();
-        if (eng == "matrix") {
-          if (cm && !hasMatrixHw) {
-            c.emitError("explicit engine=\"matrix\" requested, but active CPU "
-                        "profile has no matrix extension (IME1/IME2/AMX)");
-            failedDecide = true;
-            return;
-          }
-        } else if (eng != "auto" && eng != "vector") {
-          c.emitError("unsupported contraction engine: ") << eng;
+      auto checkEngine = [&](Operation *op, StringRef eng) {
+        if (eng != "auto" && eng != "vector" && eng != "matrix") {
+          op->emitError("unsupported contraction engine: ") << eng;
           failedDecide = true;
-          return;
         }
-      });
+      };
+      cohort.walk([&](tc::ContractOp c) { checkEngine(c, c.getEngine()); });
+      cohort.walk([&](tc::DotOp d) { checkEngine(d, d.getEngine()); });
     });
     if (failedDecide)
       signalPassFailure();
@@ -149,8 +156,9 @@ LogicalResult verifyCpuBoundary(ModuleOp mod, StringRef phase) {
   bool ok = true;
   unsigned cohorts = 0;
   mod.walk([&](Operation *op) {
-    if (isa<tl::ProgramOp, tl::GemmOp>(op)) {
-      op->emitError("unlowered tl_tile container/gemm in tl_cpu at ") << phase;
+    if (isa<tl::ProgramOp, tl::GemmOp, tl::DotOp>(op)) {
+      op->emitError("unlowered tl_tile container/contraction in tl_cpu at ")
+          << phase;
       ok = false;
     }
     if (auto c = dyn_cast<tc::CohortOp>(op)) {
