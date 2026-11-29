@@ -1660,13 +1660,13 @@ TerminalPrinter buildWeftTerminalPrinter() {
           c.line("static _Thread_local void *g_tilelang_arena_ptr = NULL;");
           c.line("const char *tilelang_last_error(void) { return g_tilelang_last_error; }");
           c.line("");
-          c.line("int32_t tilelang_host_entry_batch(");
+          c.line("int32_t tilelang_host_entry(");
           c.line("    void *const *buf_ptrs,");
           c.line("    const int64_t *scalar_i64,");
           c.line("    const int64_t *shape_vals,");
           c.line("    const int64_t *stride_vals,");
           c.line("    int64_t grid0, int64_t grid1, int64_t grid2,");
-          c.line("    int64_t grain, int64_t workers, int64_t repeat_count) {");
+          c.line("    int64_t grain, int64_t workers) {");
         } else if (at == PrintPoint::BeginBlock) {
           c.indent = 1;
           c.line("void *tl_heap_arena = NULL;");
@@ -1714,7 +1714,7 @@ TerminalPrinter buildWeftTerminalPrinter() {
 
         c.line("(void)buf_ptrs; (void)scalar_i64; (void)shape_vals; (void)stride_vals;");
         c.line("g_tilelang_last_error[0] = 0;");
-        c.line("if (grid0 <= 0 || grid1 <= 0 || grid2 <= 0 || repeat_count <= 0) { free(tl_heap_arena); return 0; }");
+        c.line("if (grid0 <= 0 || grid1 <= 0 || grid2 <= 0) { free(tl_heap_arena); return 0; }");
         c.line("const int64_t total_jobs = grid0 * grid1 * grid2;");
         c.line("const int64_t eff_grain = grain > 0 ? grain : " +
                std::to_string(std::max<int64_t>(1, defGrain)) + "LL;");
@@ -1761,8 +1761,6 @@ TerminalPrinter buildWeftTerminalPrinter() {
         c.line("(void)weft_kernel_take_status(NULL, 0);");
         if (useNarrowIdx) {
           c.line("const int32_t g0_n = (int32_t)grid0, g1_n = (int32_t)grid1, tj_n = (int32_t)total_jobs;");
-          c.line("for (int64_t tl_rep = 0; tl_rep < repeat_count; ++tl_rep) {");
-          c.indent++;
           c.line("for (int32_t job = 0; job < tj_n; ++job) {");
           c.indent++;
           c.line("const int32_t pid0 = job % g0_n;");
@@ -1770,8 +1768,6 @@ TerminalPrinter buildWeftTerminalPrinter() {
           c.line("const int32_t pid1 = rem % g1_n;");
           c.line("const int32_t pid2 = rem / g1_n;");
         } else {
-          c.line("for (int64_t tl_rep = 0; tl_rep < repeat_count; ++tl_rep) {");
-          c.indent++;
           c.line("for (int64_t job = 0; job < total_jobs; ++job) {");
           c.indent++;
           c.line("const int64_t pid0 = job % grid0;");
@@ -1781,11 +1777,6 @@ TerminalPrinter buildWeftTerminalPrinter() {
         }
         c.line("(void)pid0; (void)pid1; (void)pid2;");
         c.line(invoke);
-        c.indent--;
-        c.line("}");
-        c.line("#if defined(__clang__) || defined(__GNUC__)");
-        c.line("__asm__ volatile(\"\" ::: \"memory\");");
-        c.line("#endif");
         c.indent--;
         c.line("}");
         c.line("char task_err[512];");
@@ -1837,8 +1828,6 @@ TerminalPrinter buildWeftTerminalPrinter() {
         if (useNarrowIdx) {
           c.line("const int32_t g0_n = (int32_t)grid0, g1_n = (int32_t)grid1, tj_n = (int32_t)total_jobs;");
         }
-        c.line("for (int64_t tl_rep = 0; tl_rep < repeat_count; ++tl_rep) {");
-        c.indent++;
         if (barrierSplit > 0) {
           std::string spStr = useNarrowIdx
                                   ? ("(int32_t)" + std::to_string(barrierSplit))
@@ -1857,11 +1846,6 @@ TerminalPrinter buildWeftTerminalPrinter() {
         } else {
           emitOmpJobLoop("0", useNarrowIdx ? "tj_n" : "total_jobs", "eff_grain");
         }
-        c.line("#if defined(__clang__) || defined(__GNUC__)");
-        c.line("__asm__ volatile(\"\" ::: \"memory\");");
-        c.line("#endif");
-        c.indent--;
-        c.line("}");
         c.line("char task_err[512];");
         c.line("int32_t st = (int32_t)weft_kernel_take_status(task_err, sizeof(task_err));");
         c.line("if (st != 0) {");
@@ -1891,15 +1875,25 @@ TerminalPrinter buildWeftTerminalPrinter() {
         c.indent = 0;
         c.line("}");
         c.line("");
-        c.line("int32_t tilelang_host_entry(");
+        c.line("int32_t tilelang_host_entry_batch(");
         c.line("    void *const *buf_ptrs,");
         c.line("    const int64_t *scalar_i64,");
         c.line("    const int64_t *shape_vals,");
         c.line("    const int64_t *stride_vals,");
         c.line("    int64_t grid0, int64_t grid1, int64_t grid2,");
-        c.line("    int64_t grain, int64_t workers) {");
+        c.line("    int64_t grain, int64_t workers, int64_t repeat_count) {");
         c.indent = 1;
-        c.line("return tilelang_host_entry_batch(buf_ptrs, scalar_i64, shape_vals, stride_vals, grid0, grid1, grid2, grain, workers, 1LL);");
+        c.line("if (repeat_count <= 0) return 0;");
+        c.line("for (int64_t tl_rep = 0; tl_rep < repeat_count; ++tl_rep) {");
+        c.indent++;
+        c.line("int32_t rc = tilelang_host_entry(buf_ptrs, scalar_i64, shape_vals, stride_vals, grid0, grid1, grid2, grain, workers);");
+        c.line("if (rc != 0) return rc;");
+        c.line("#if defined(__clang__) || defined(__GNUC__)");
+        c.line("__asm__ volatile(\"\" ::: \"memory\");");
+        c.line("#endif");
+        c.indent--;
+        c.line("}");
+        c.line("return 0;");
         c.indent = 0;
         c.line("}");
         c.line("");

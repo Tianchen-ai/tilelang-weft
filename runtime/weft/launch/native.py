@@ -174,9 +174,9 @@ def _split_last_top_level_comma(arg_str: str) -> tuple[str, str] | None:
     return arg_str[:last_comma].strip(), arg_str[last_comma + 1 :].strip()
 
 
-def _extract_row_key(ptr_expr: str) -> str:
-    m = re.search(r"\(\(0 \+ \(\(0 \+ (\d+)\)\) \* \(\d+\)\)", ptr_expr)
-    return m.group(1) if m else "0"
+def _normalize_ptr_offset_key(ptr_expr: str) -> str:
+    """Normalize full pointer-offset expression so multi-row/column sub-vectors never collide."""
+    return re.sub(r"\s+", "", ptr_expr.strip())
 
 
 def rewrite_riscv_bf16_intrinsic_c(intrinsic_c: str, march: str) -> str:
@@ -243,7 +243,7 @@ def rewrite_riscv_bf16_intrinsic_c(intrinsic_c: str, march: str) -> str:
             if not sp2:
                 continue
             off_expr, u_var = sp2
-            u16_stores[(u_buf, _extract_row_key(off_expr))] = (u_var.strip(), u_lmul)
+            u16_stores[(u_buf, _normalize_ptr_offset_key(off_expr))] = (u_var.strip(), u_lmul)
         else:
             inline_decl = m.group(2) or ""
             f_var, f_lmul, f_buf, rest = m.group(3), m.group(4), m.group(5), m.group(6)
@@ -254,7 +254,7 @@ def rewrite_riscv_bf16_intrinsic_c(intrinsic_c: str, march: str) -> str:
             if not sp:
                 continue
             off_expr, vl_expr = sp
-            origin = u16_stores.get((u_buf, _extract_row_key(off_expr)))
+            origin = u16_stores.get((u_buf, _normalize_ptr_offset_key(off_expr)))
             if not origin:
                 continue
             u_var, u_lmul = origin

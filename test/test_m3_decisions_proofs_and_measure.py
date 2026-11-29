@@ -1509,6 +1509,12 @@ def test_m4_iter1_weft_options_batch_repeat_and_weight_stationary_projection():
         inc_kern = k_inc_inplace()
         cimeas_b, _ = base.compile_measured(inc_kern._root_bytes, exit="weft")
         hdr, pld = unpack_cimeas(cimeas_b)
+        host_c_text = json.loads(pld.decode("utf-8"))["host"]
+        entry_part, batch_part = host_c_text.split("int32_t tilelang_host_entry_batch(", 1)
+        assert "#pragma omp parallel" in entry_part
+        assert "tl_rep" not in entry_part
+        assert "tilelang_host_entry(" in batch_part
+        assert "for (int64_t tl_rep = 0; tl_rep < repeat_count; ++tl_rep)" in batch_part
         with tempfile.TemporaryDirectory() as btmp:
             rt_weft = base.runtime("weft")
             mcall = rt_weft.load_measured_callable(
@@ -1592,4 +1598,35 @@ def test_m4_iter1_weft_options_batch_repeat_and_weight_stationary_projection():
             y_got = np.full((M_p, N_p), -999.0, dtype=np.float32)
             k_proj(w_raw, x_f32, xq_ws, y_got, grid, signs, cb, sc_lut, hb_lut, pw_lut, threads=th)
             np.testing.assert_allclose(y_got, y_ref, rtol=1e-4, atol=1e-4, err_msg=f"{fmt} M={M_p} threads={th}")
+
+    # 4. Multi-column sub-vectors in the same row of a BF16 `local_object` never collide
+    with Compiler(lib) as base_rw:
+        native_mod = base_rw.runtime("weft", "launch.native")
+        synth_c = (
+            "static inline float weft_bf16_to_f32(uint16_t b) { return 0.0f; }\n"
+            "__attribute__((aligned(64))) void kern(void) {\n"
+            "  uint8_t local_object_1[64];\n"
+            "  uint8_t local_object_2[128];\n"
+            "  __riscv_vse16_v_u16mf2(((uint16_t *)local_object_1) + ((0 + ((0 + 0)) * (16)) + ((0 + 0)) * (1)), u_col0, 8);\n"
+            "  __riscv_vse16_v_u16mf2(((uint16_t *)local_object_1) + ((0 + ((0 + 0)) * (16)) + ((0 + 8)) * (1)), u_col1, 8);\n"
+            "  __riscv_vse16_v_u16mf2(((uint16_t *)local_object_1) + ((0 + ((0 + 1)) * (16)) + ((0 + 0)) * (1)), u_lhs, 8);\n"
+            "  for (int i = 0; i < 32; ++i) {\n"
+            "    uint16_t raw = *(((uint16_t *)local_object_1) + i);\n"
+            "    *(((float *)local_object_2) + i) = weft_bf16_to_f32(raw);\n"
+            "  }\n"
+            "  vfloat32m1_t f_col0 = __riscv_vle32_v_f32m1(((float *)local_object_2) + ((0 + ((0 + 0)) * (16)) + ((0 + 0)) * (1)), 8);\n"
+            "  vfloat32m1_t f_col1 = __riscv_vle32_v_f32m1(((float *)local_object_2) + ((0 + ((0 + 0)) * (16)) + ((0 + 8)) * (1)), 8);\n"
+            "  vfloat32m1_t f_a = __riscv_vle32_v_f32m1(((float *)local_object_2) + ((0 + ((0 + 1)) * (16)) + ((0 + 0)) * (1)), 8);\n"
+            "  acc0 = __riscv_vfmacc_vv_f32m1(acc0, f_a, f_col0, 8);\n"
+            "  acc1 = __riscv_vfmacc_vv_f32m1(acc1, f_a, f_col1, 8);\n"
+            "}\n"
+        )
+        rewritten_c = native_mod.rewrite_riscv_bf16_intrinsic_c(
+            synth_c, "rv64gcv_zfbfmin_zvfbfmin_zvfbfwma"
+        )
+        assert "__riscv_vreinterpret_v_u16mf2_bf16mf2(u_col0)" in rewritten_c
+        assert "__riscv_vreinterpret_v_u16mf2_bf16mf2(u_col1)" in rewritten_c
+        assert rewritten_c.count("__riscv_vfwmaccbf16_vv_f32m1") == 2
+        assert "weft_bf16_to_f32(" not in rewritten_c.split("__attribute__((aligned", 1)[1]
+
 
