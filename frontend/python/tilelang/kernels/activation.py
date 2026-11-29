@@ -59,15 +59,20 @@ def swiglu(N, block=128, cpu_num_threads=0):
 @tilelang.jit(target="weft")
 def affine(N, block=128, cpu_num_threads=0, blocks_per_program=1):
     assert block > 0 and blocks_per_program > 0
+    span = min(N, block * blocks_per_program)
 
     @T.prim_func
     def main(X: T.Tensor((N,), "float32"), Y: T.Tensor((N,), "float32"), scale: T.float32, bias: T.float32):
         xv = T.view(X, shape=(N,), axes=("k",), abi=True)
         yv = T.view(Y, shape=(N,), axes=("k",), abi=True)
         with T.Kernel(T.ceildiv(N, block * blocks_per_program), cpu_num_threads=cpu_num_threads) as tile:
-            begin = 0 if block * blocks_per_program >= N else tile * block * blocks_per_program
-            source = xv[begin : begin + block * blocks_per_program]
-            output = yv[begin : begin + block * blocks_per_program]
+            if span >= N:
+                source = xv
+                output = yv
+            else:
+                begin = tile * span
+                source = xv[begin : begin + span]
+                output = yv[begin : begin + span]
             with T.level.blocks(T.extent(source, 0), extent=block) as part:
                 value = T.load(source[part])
                 result = T.alloc_local((block,), "float32")

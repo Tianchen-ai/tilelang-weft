@@ -2284,44 +2284,49 @@ class TileASTImporter:
             static_offs: list[int] = []
             static_exts: list[int] = [int(x) for x in exts]
             dyn_ops: list[str] = []
-            for ro in raw_offs:
+            for ax_i, (ro, cur_d) in enumerate(zip(raw_offs, cur_shape)):
                 if isinstance(ro, int):
                     static_offs.append(ro)
+                    if cur_d > 0 and 0 <= ro < cur_d and static_exts[ax_i] > cur_d - ro:
+                        static_exts[ax_i] = cur_d - ro
                 else:
                     static_offs.append(-1)
                     dyn_ops.append(ro.name)
-            in_sl_ty = format_weft_container_str(
-                "slice" if cur_is_slice else "view",
-                spec.view.elem_dtype,
-                spec.view.encoding_kind,
-                spec.view.layout_id,
-                spec.view.encoding_params,
-                cur_shape,
-                cur_axes,
-            )
-            out_sub_ty = format_weft_container_str(
-                "slice",
-                spec.view.elem_dtype,
-                spec.view.encoding_kind,
-                spec.view.layout_id,
-                spec.view.encoding_params,
-                tuple(static_exts),
-                cur_axes,
-            )
-            sub_ssa = self.fresh_ssa("sub")
-            s_ops = ", ".join([cur_handle, *dyn_ops])
-            s_tys = ", ".join(["index"] * (1 + len(dyn_ops)))
-            self.emit(
-                f'{sub_ssa} = "tl_tile.subview"({s_ops}) <{{'
-                f"in_slice_type = {json.dumps(in_sl_ty)}, "
-                f"out_slice_type = {json.dumps(out_sub_ty)}, "
-                f"static_extents = {format_i64_array(static_exts)}, "
-                f"static_offsets = {format_i64_array(static_offs)}"
-                f"}}>: ({s_tys}) -> index"
-            )
-            cur_handle = sub_ssa
-            cur_is_slice = True
-            cur_shape = tuple(static_exts)
+                    if cur_d > 0 and static_exts[ax_i] > cur_d:
+                        static_exts[ax_i] = cur_d
+            if not (all(so == 0 for so in static_offs) and tuple(static_exts) == cur_shape):
+                in_sl_ty = format_weft_container_str(
+                    "slice" if cur_is_slice else "view",
+                    spec.view.elem_dtype,
+                    spec.view.encoding_kind,
+                    spec.view.layout_id,
+                    spec.view.encoding_params,
+                    cur_shape,
+                    cur_axes,
+                )
+                out_sub_ty = format_weft_container_str(
+                    "slice",
+                    spec.view.elem_dtype,
+                    spec.view.encoding_kind,
+                    spec.view.layout_id,
+                    spec.view.encoding_params,
+                    tuple(static_exts),
+                    cur_axes,
+                )
+                sub_ssa = self.fresh_ssa("sub")
+                s_ops = ", ".join([cur_handle, *dyn_ops])
+                s_tys = ", ".join(["index"] * (1 + len(dyn_ops)))
+                self.emit(
+                    f'{sub_ssa} = "tl_tile.subview"({s_ops}) <{{'
+                    f"in_slice_type = {json.dumps(in_sl_ty)}, "
+                    f"out_slice_type = {json.dumps(out_sub_ty)}, "
+                    f"static_extents = {format_i64_array(static_exts)}, "
+                    f"static_offsets = {format_i64_array(static_offs)}"
+                    f"}}>: ({s_tys}) -> index"
+                )
+                cur_handle = sub_ssa
+                cur_is_slice = True
+                cur_shape = tuple(static_exts)
 
         return ViewRef(
             cur_handle,

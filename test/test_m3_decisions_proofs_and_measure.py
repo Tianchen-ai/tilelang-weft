@@ -1630,3 +1630,177 @@ def test_m4_iter1_weft_options_batch_repeat_and_weight_stationary_projection():
         assert "weft_bf16_to_f32(" not in rewritten_c.split("__attribute__((aligned", 1)[1]
 
 
+def test_m4_holdout_affine_4111_prime_tail_and_all_candidates():
+    """Verify `activation.affine` on prime/non-divisible `N` (`holdout_affine_4111`:
+    `N=4111, block=128, blocks_per_program=33` where `block * blocks_per_program = 4224 > N`,
+    multi-program tail `N=5000, block=128, blocks_per_program=8`, and `N=63 < block=128`):
+    - Zero out-of-bounds reads/writes (verified with NaN/sentinel guard zones).
+    - Every legal `DecisionFamily` candidate compiles via `weft_core` (both x86 & RISC-V)
+      and passes `compilerinfra_adapter.measure` C++ mathematical oracle on `x86-1t`!
+    """
+    from tilelang.kernels import activation
+    from weft_core.target import CPUTarget
+
+    rng = np.random.default_rng(4111)
+    for n_val, blk, bpp in ((4111, 128, 33), (5000, 128, 8), (63, 128, 1)):
+        kern = activation.affine(n_val, block=blk, blocks_per_program=bpp)
+        guard = 256
+        x_pad = np.full((n_val + 2 * guard,), np.nan, dtype=np.float32)
+        y_pad = np.full((n_val + 2 * guard,), -777.0, dtype=np.float32)
+        x_in = x_pad[guard : guard + n_val]
+        y_out = y_pad[guard : guard + n_val]
+        x_in[:] = rng.uniform(-3.0, 3.0, size=(n_val,)).astype(np.float32)
+        kern(x_in, y_out, 1.75, -0.375, threads=2)
+        np.testing.assert_allclose(y_out, x_in * np.float32(1.75) - np.float32(0.375), rtol=1e-6, atol=1e-6)
+        np.testing.assert_array_equal(y_pad[:guard], -777.0)
+        np.testing.assert_array_equal(y_pad[guard + n_val :], -777.0)
+
+    # Also verify explicit oversized static slice `xv[0 : 4224]` on a `4111`-element view clamps cleanly!
+    @tilelang.jit(target="weft")
+    def k_static_oversized_subview():
+        @T.prim_func
+        def main(X: T.Tensor((4111,), "float32"), Y: T.Tensor((4111,), "float32")):
+            xv = T.view(X, shape=(4111,), axes=("k",), abi=True)
+            yv = T.view(Y, shape=(4111,), axes=("k",), abi=True)
+            with T.Kernel(1):
+                src = xv[0:4224]
+                dst = yv[0:4224]
+                with T.level.blocks(T.extent(src, 0), extent=128) as part:
+                    v = T.load(src[part])
+                    out = T.alloc_local((128,), "float32")
+                    for lane in T.Parallel(128):
+                        out[lane] = v[lane] * 2.0 + 1.0
+                    T.copy(out, dst[part])
+
+        return main
+
+    k_over = k_static_oversized_subview()
+    x_ov = rng.uniform(-2.0, 2.0, size=(4111,)).astype(np.float32)
+    y_ov = np.full((4111,), -1.0, dtype=np.float32)
+    k_over(x_ov, y_ov)
+    np.testing.assert_allclose(y_ov, x_ov * 2.0 + 1.0, rtol=1e-6, atol=1e-6)
+
+    # Verify all DecisionFamily candidates on `holdout_affine_4111` compile on RISC-V (`sg2044`)
+    # and pass live `compilerinfra_adapter.measure` C++ mathematical oracle on `x86-1t`!
+    k_4111 = activation.affine(4111, block=128, blocks_per_program=33)
+    sg_target = CPUTarget(
+        backend="riscv",
+        arch="riscv64",
+        march="rv64gcv_zfh_zvfh_zba_zbb_zbc_zbs",
+        abi="lp64d",
+        vlen_bits=128,
+    )
+    lib = library_path()
+    with Compiler(lib) as base:
+        base_cfg = base.describe()["configuration"]
+        with base.derive({"exits": {"weft": {"options": PROFILES_6["sg2044"]}}}) as c_sg:
+            pkg_sg, rep_sg = c_sg.compile(k_4111._root_bytes, exit="weft", explain=True)
+            pkg_sg_doc = json.loads(pkg_sg.decode("utf-8"))
+            em_sg = _lower_and_emit_riscv(
+                pkg_sg_doc["task.weftir"], sg_target, pkg_sg_doc.get("weft_options")
+            )
+            assert em_sg["intrinsic_c"]
+
+            # Test every non-eliminated `VectorSchedule` and `SoftwarePipeline` candidate on sg2044
+            cands_by_fam = _candidates_by_family(rep_sg)
+            for fam_id in (
+                "levels/storage/supply::software-pipeline",
+                "levels/storage/supply::vector-schedule",
+            ):
+                for cinfo in cands_by_fam.get(fam_id, []):
+                    if cinfo.get("eliminated"):
+                        continue
+                    cname = cinfo["candidate"]
+                    fam_cfg = copy.deepcopy(base_cfg["nodes"]["supply"]["decisions"][fam_id])
+                    fam_cfg["candidate"] = cname
+                    patch = {
+                        "exits": {"weft": {"options": PROFILES_6["sg2044"]}},
+                        "nodes": {"supply": {"decisions": {fam_id: fam_cfg}}},
+                    }
+                    with base.derive(patch) as c_cand:
+                        p_b = c_cand.compile(k_4111._root_bytes, exit="weft")
+                        p_d = json.loads(p_b.decode("utf-8"))
+                        assert _lower_and_emit_riscv(
+                            p_d["task.weftir"], sg_target, p_d.get("weft_options")
+                        )["intrinsic_c"]
+
+    bench_root = _repo_root().parent / "tilelang-weft-bench-v2" / "src"
+    wb_root = _repo_root().parents[1] / "repos" / "triton-weft-bench" / "src"
+    for extra in (bench_root, wb_root):
+        if extra.is_dir() and str(extra) not in sys.path:
+            sys.path.insert(0, str(extra))
+
+    adapter = pytest.importorskip("tilelang_weft_bench.compilerinfra_adapter")
+    pytest.importorskip("weft_bench")
+    if platform.machine() != "x86_64":
+        return
+
+    with W.bind_cpus([0]), tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        records_file = tmp_path / "affine_4111_records.json"
+        with Compiler(lib) as base:
+            base_cfg_x86 = base.describe()["configuration"]
+            rt_target = base.runtime("weft", "binding.target").Target()
+            opts = rt_target.options(rt_target.profile(1))
+            with base.derive({"exits": {"weft": {"options": opts}}}) as c_def:
+                cimeas_def, pred_def = c_def.compile_measured(k_4111._root_bytes, exit="weft")
+                _, rep_x86 = c_def.compile(k_4111._root_bytes, exit="weft", explain=True)
+                x86_cands = _candidates_by_family(rep_x86)
+
+                # Measure default + every legal SoftwarePipeline and VectorSchedule candidate!
+                configs_to_measure: list[tuple[str, bytes, Any, dict[str, Any]]] = [
+                    ("default", cimeas_def, pred_def, c_def.describe()["configuration"])
+                ]
+                for fam_id in (
+                    "levels/storage/supply::software-pipeline",
+                    "levels/storage/supply::vector-schedule",
+                ):
+                    short_name = fam_id.split("::")[1]
+                    for cinfo in x86_cands.get(fam_id, []):
+                        if cinfo.get("eliminated"):
+                            continue
+                        cname = cinfo["candidate"]
+                        fam_cfg = copy.deepcopy(base_cfg_x86["nodes"]["supply"]["decisions"][fam_id])
+                        fam_cfg["candidate"] = cname
+                        patch = {
+                            "exits": {"weft": {"options": opts}},
+                            "nodes": {"supply": {"decisions": {fam_id: fam_cfg}}},
+                        }
+                        with base.derive(patch) as c_alt:
+                            cm_b, pr_alt = c_alt.compile_measured(k_4111._root_bytes, exit="weft")
+                            configs_to_measure.append(
+                                (f"{short_name}_{cname}", cm_b, pr_alt, c_alt.describe()["configuration"])
+                            )
+
+                assert len(configs_to_measure) >= 4
+                for idx_m, (tag, cm_bytes, pred_obj, cfg_dict) in enumerate(configs_to_measure):
+                    cm_path = tmp_path / f"affine_4111_{idx_m}_{tag}.cimeas"
+                    cm_path.write_bytes(cm_bytes)
+                    res = adapter.measure(
+                        {
+                            "library": str(lib),
+                            "configuration": cfg_dict,
+                            "artifact_file": str(cm_path),
+                            "output_dir": str(tmp_path / f"out_{idx_m}"),
+                            "workload": {
+                                "target": "x86-1t",
+                                "cpus": [0],
+                                "threads": 1,
+                                "op": "affine",
+                                "shape": {"N": 4111},
+                                "batch": "holdout_affine_4111",
+                                "split": "holdout",
+                                "family": "levels/storage/supply::vector-schedule",
+                                "warmup": 1,
+                                "samples": 2,
+                                "records_file": str(records_file),
+                                "prediction": pred_obj,
+                                "default_prediction": pred_def,
+                            },
+                        }
+                    )
+                    assert res["exit_code"] == 0, f"{tag} failed: {res}"
+                    assert res["measurements"][0]["status"] == "passed"
+
+
+

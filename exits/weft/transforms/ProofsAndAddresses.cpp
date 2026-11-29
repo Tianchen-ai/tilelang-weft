@@ -71,11 +71,16 @@ void materializeConservativeSubviewTailIfEligible(tw::TaskSubviewOp sub,
     return;
 
   SmallVector<bool, 4> clampAxis(inShape.size(), false);
+  SmallVector<bool, 4> staticClampAxis(inShape.size(), false);
   bool anyClamp = false;
   for (size_t d = 0; d < inShape.size(); ++d) {
     if (sOffs[d] == -1 && sExts[d] > 0 && inShape[d] > 0 &&
         (inShape[d] % sExts[d] != 0 || inShape[d] < sExts[d])) {
       clampAxis[d] = true;
+      anyClamp = true;
+    } else if (sOffs[d] >= 0 && sExts[d] > 0 && inShape[d] > 0 &&
+               sOffs[d] < inShape[d] && sOffs[d] + sExts[d] > inShape[d]) {
+      staticClampAxis[d] = true;
       anyClamp = true;
     }
   }
@@ -93,7 +98,7 @@ void materializeConservativeSubviewTailIfEligible(tw::TaskSubviewOp sub,
       if (sels.size() != inShape.size())
         return;
       for (size_t d = 0; d < inShape.size(); ++d) {
-        if (clampAxis[d] &&
+        if ((clampAxis[d] || staticClampAxis[d]) &&
             cast<StringAttr>(sels[d]).getValue() != "domain")
           return;
       }
@@ -121,6 +126,12 @@ void materializeConservativeSubviewTailIfEligible(tw::TaskSubviewOp sub,
       if (dynIdx >= dynOffOps.size())
         return;
       dynOff = dynOffOps[dynIdx++];
+    }
+    if (staticClampAxis[d]) {
+      int64_t clampedStatic = inShape[d] - sOffs[d];
+      newStaticExts[d] = clampedStatic;
+      newOutShape[d] = clampedStatic;
+      continue;
     }
     if (!clampAxis[d])
       continue;
