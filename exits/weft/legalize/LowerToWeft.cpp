@@ -544,7 +544,7 @@ LogicalResult lowerBlockToWeft(
           if (rtt.getElementType().isBF16()) {
             auto f32Rtt = RankedTensorType::get(rtt.getShape(), b.getF32Type());
             return b.create<tw::TaskCastOp>(loc, f32Rtt, v,
-                                            b.getStringAttr("widen"), axes);
+                                            b.getStringAttr("cast"), axes);
           }
         }
         return v;
@@ -932,6 +932,37 @@ struct BindSupplyToWeftPass
         if (auto oAttr = vs.getAs<BoolAttr>("outline"))
           forceOutline = oAttr.getValue();
       }
+      int64_t pipelineStages = std::max<int64_t>(1, sp.getPipelineStages());
+      if (auto ps = sp->getAttrOfType<IntegerAttr>(
+              tilelang_weft::abi::supply::kPipelineStagesAttr)) {
+        pipelineStages = std::max<int64_t>(1, ps.getInt());
+      }
+      wp->setAttr(tilelang_weft::abi::supply::kPipelineStagesAttr,
+                  b.getI64IntegerAttr(pipelineStages));
+      if (!sp.getResidency().empty()) {
+        wp->setAttr(tilelang_weft::abi::supply::kResidencyAttr,
+                    sp.getResidencyAttr());
+      }
+      StringAttr chosenCe = sp->getAttrOfType<StringAttr>(
+          tilelang_weft::abi::cpu::kContractionEngineAttr);
+      if (!chosenCe) {
+        sp.walk([&](Operation *inner) {
+          if (!chosenCe) {
+            chosenCe = inner->getAttrOfType<StringAttr>(
+                tilelang_weft::abi::cpu::kContractionEngineAttr);
+          }
+        });
+      }
+      if (chosenCe) {
+        wp->setAttr(tilelang_weft::abi::cpu::kContractionEngineAttr, chosenCe);
+      }
+      int64_t barrierSplit = 0;
+      if (auto bs = sp->getAttrOfType<IntegerAttr>(
+              tilelang_weft::abi::tile::kBarrierSplitAttr)) {
+        barrierSplit = std::max<int64_t>(0, bs.getInt());
+        wp->setAttr(tilelang_weft::abi::tile::kBarrierSplitAttr,
+                    b.getI64IntegerAttr(barrierSplit));
+      }
 
       if (failed(lowerBlockToWeft(srcBody, *tkBody, map, symMap, target,
                                   forceOutline))) {
@@ -978,6 +1009,7 @@ struct BindSupplyToWeftPass
           hbb.getI64IntegerAttr(sp.getShapeSymbols().size()),
           hbb.getI64IntegerAttr(totalStrideVals), sp.getCpuNumThreadsAttr(),
           sp.getWorkGrainAttr(), hbb.getI64IntegerAttr(64),
+          hbb.getI64IntegerAttr(barrierSplit),
           hbb.getDenseI64ArrayAttr(rowGrains),
           hbb.getDenseI64ArrayAttr(rowThreads));
       hbb.create<tw::HostEndOp>(loc);
@@ -1009,6 +1041,11 @@ struct PublishWeftPackagePass
     : public PassWrapper<PublishWeftPackagePass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PublishWeftPackagePass)
 
+  explicit PublishWeftPackagePass(TargetProfile profile)
+      : target(std::move(profile)) {}
+
+  TargetProfile target;
+
   void runOnOperation() override {
     ModuleOp mod = getOperation();
     tw::ProgramOp prog;
@@ -1034,11 +1071,107 @@ struct PublishWeftPackagePass
     for (int64_t s : prog.getStridedSlots())
       stridedSlots.push_back(s);
 
+    const auto *cm = target.services.get<tc::CpuMachine>();
+    bool isRiscv = cm && cm->desc.isRiscv;
+    int64_t stackLim =
+        cm ? std::max<int64_t>(4096, cm->desc.privateStackBytes) : 65536;
+
+    int64_t lmul = 1;
+    int64_t unroll = 1;
+    std::string lutMode = "none";
+    bool outline = false;
+    if (auto vs = prog->getAttrOfType<DictionaryAttr>(
+            tilelang_weft::abi::supply::kVectorScheduleAttr)) {
+      if (auto lAttr = vs.getAs<IntegerAttr>("lmul"))
+        lmul = std::clamp<int64_t>(lAttr.getInt(), 1, 8);
+      if (auto uAttr = vs.getAs<IntegerAttr>("unroll"))
+        unroll = std::clamp<int64_t>(uAttr.getInt(), 1, 4);
+      if (auto mAttr = vs.getAs<StringAttr>("lut_mode"))
+        lutMode = mAttr.getValue().str();
+      if (auto oAttr = vs.getAs<BoolAttr>("outline"))
+        outline = oAttr.getValue();
+    }
+
+    int64_t pipelineDepth = 1;
+    if (auto ps = prog->getAttrOfType<IntegerAttr>(
+            tilelang_weft::abi::supply::kPipelineStagesAttr)) {
+      pipelineDepth = std::clamp<int64_t>(ps.getInt(), 1, 4);
+    }
+
+    std::string residency = "";
+    if (auto resAttr = prog->getAttrOfType<StringAttr>(
+            tilelang_weft::abi::supply::kResidencyAttr)) {
+      residency = resAttr.getValue().str();
+    }
+
+    std::string contractionEngine = "";
+    if (auto ceAttr = prog->getAttrOfType<StringAttr>(
+            tilelang_weft::abi::cpu::kContractionEngineAttr)) {
+      contractionEngine = ceAttr.getValue().str();
+    }
+
+    llvm::json::Object metaObj;
+    metaObj["lut_mode"] = lutMode;
+    metaObj["outline"] = outline;
+    metaObj["lmul_eighths"] = lmul * 8;
+    metaObj["unroll"] = unroll;
+    if (!contractionEngine.empty())
+      metaObj["contraction_engine"] = contractionEngine;
+    if (!residency.empty())
+      metaObj["panel_residency"] = residency;
+
+    bool has2DOuterContract = false;
+    bool hasCarriedContractForLoop = false;
+    prog.walk([&](Operation *inner) {
+      if (isa<tw::TaskContractOp, tw::TaskDotOp>(inner) &&
+          inner->getNumResults() > 0) {
+        if (auto st = dyn_cast<ShapedType>(inner->getResult(0).getType())) {
+          if (st.hasRank() && st.getRank() >= 2 && st.getDimSize(0) > 1 &&
+              st.getDimSize(1) > 1) {
+            has2DOuterContract = true;
+            if (auto parentFor = inner->getParentOfType<tw::TaskForOp>()) {
+              if (parentFor.getNumResults() > 0)
+                hasCarriedContractForLoop = true;
+            }
+          }
+        }
+      }
+    });
+
+    int64_t effPipelineDepth =
+        (isRiscv && has2DOuterContract &&
+         (!hasCarriedContractForLoop || contractionEngine == "rvv-zvfbfwma"))
+            ? int64_t(1)
+            : pipelineDepth;
+    int64_t effUnroll =
+        (isRiscv && has2DOuterContract && contractionEngine == "rvv-zvfbfwma")
+            ? int64_t(1)
+            : unroll;
+    metaObj["pipeline_depth"] = pipelineDepth;
+
+    llvm::json::Object weftOpts;
+    weftOpts["pipeline_depth"] = effPipelineDepth;
+    if (isRiscv) {
+      // 2D dense outer contractions manage their own multi-group RVV register
+      // blocking inside `weft-riscv-select-dense-contractions` starting from m1.
+      weftOpts["lmul_eighths"] = has2DOuterContract ? int64_t(8) : (lmul * 8);
+      weftOpts["unroll"] = effUnroll;
+      weftOpts["pointwise_issue_copies"] =
+          effUnroll > 1 ? std::min<int64_t>(4, effUnroll) : int64_t(1);
+      weftOpts["max_widening_combine_groups"] =
+          (contractionEngine == "rvv-i16-narrow-acc") ? int64_t(4) : int64_t(2);
+      weftOpts["private_stack_bytes"] = stackLim;
+    } else if (contractionEngine == "onednn-brgemm-f32") {
+      weftOpts["contraction_backend"] = "onednn";
+    }
+    weftOpts["schedule_meta"] = std::move(metaObj);
+
     llvm::json::Object pkg;
     pkg["version"] =
         static_cast<int64_t>(tilelang_weft::abi::weft::kWeftPackageSchemaVersion);
     pkg["symbol"] = prog.getSymName().str();
     pkg["host_entry"] = std::string(tilelang_weft::abi::weft::kHostEntrySymbol);
+    pkg["host_entry_batch"] = "tilelang_host_entry_batch";
     pkg["dispatch_symbol"] =
         std::string(tilelang_weft::abi::weft::kHostRowDispatchSymbol);
     pkg["host_error"] = std::string(tilelang_weft::abi::weft::kHostErrorSymbol);
@@ -1057,6 +1190,7 @@ struct PublishWeftPackagePass
     pkg["work_grain"] = prog.getWorkGrain();
     pkg["rows"] = std::move(*rowsVal);
     pkg["arena_bytes"] = prog.getArenaBytes();
+    pkg["weft_options"] = std::move(weftOpts);
 
     std::string pkgStr;
     llvm::raw_string_ostream os(pkgStr);
@@ -1078,7 +1212,7 @@ void addWeftBoundaryPasses(OpPassManager &pm, llvm::StringRef phase,
   else if (phase == "realized")
     addProofsAndAddressesPass(pm);
   else if (phase == "callable")
-    pm.addPass(std::make_unique<PublishWeftPackagePass>());
+    pm.addPass(std::make_unique<PublishWeftPackagePass>(profile));
 }
 
 LogicalResult verifyWeftBoundary(ModuleOp mod, const TargetProfile &,

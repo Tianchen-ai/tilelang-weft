@@ -502,6 +502,7 @@ def HostDispatchGridOp : Op<WeftHost_Dialect, "host_dispatch_grid"> {
                        I64Attr:$default_threads,
                        I64Attr:$default_grain,
                        I64Attr:$addr_bits,
+                       I64Attr:$barrier_split,
                        DenseI64ArrayAttr:$row_grains,
                        DenseI64ArrayAttr:$row_threads);
 }

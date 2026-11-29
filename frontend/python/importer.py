@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 from typing import Any
 
@@ -23,6 +24,14 @@ def _import_catalog_descriptor(desc: dict[str, Any]) -> bytes:
 
     # Support factories decorated with @tilelang.jit by calling underlying __wrapped__ first if present
     raw_factory = getattr(target_fn, "__wrapped__", target_fn)
+    desc_threads = int(desc.get("num_cpu_threads") or 0)
+    if desc_threads > 1 and "cpu_num_threads" not in constexprs:
+        try:
+            sig = inspect.signature(raw_factory)
+            if "cpu_num_threads" in sig.parameters:
+                constexprs["cpu_num_threads"] = desc_threads
+        except (TypeError, ValueError):
+            pass
     produced = raw_factory(**constexprs)
     if hasattr(produced, "prim_func") and hasattr(produced.prim_func, "to_payload"):
         return import_prim_func_payload(produced.prim_func.to_payload())

@@ -1206,6 +1206,9 @@ class TileASTImporter:
             discardable_attrs.append(
                 f'"tl.author_tile_blocking" = {format_i64_array([int(x) for x in tb_cfg])}'
             )
+        bs_val = int(self.func_attrs.get("tl.barrier_split", 0) or 0)
+        if bs_val > 0:
+            discardable_attrs.append(f'"tl.barrier_split" = {bs_val} : i64')
         disc_suffix = (" {" + ", ".join(discardable_attrs) + "}") if discardable_attrs else ""
         footer = f"\n  }}){disc_suffix} : () -> ()\n}}\n"
         return header + "\n".join(all_body_lines) + footer
@@ -3209,6 +3212,18 @@ class TileASTImporter:
             return
         if cname == "copy":
             src, dst = self._unwrap_static_ifexp(expr.args[0]), self._unwrap_static_ifexp(expr.args[1])
+            if isinstance(src, ast.Call):
+                s_val = self._expr(src)
+                if self._is_local_ref(dst):
+                    d_loc = self._lookup_local(dst)
+                    self._check_mutable_local(d_loc)
+                    self._set_local_val(d_loc, s_val)
+                elif self._is_ptr_rooted(dst):
+                    self.emit_ptr_region_store(s_val, dst)
+                else:
+                    spec = self._parse_view_region(dst, expected_extents=s_val.shape)
+                    self.emit_commit(s_val, spec)
+                return
             src_is_local = self._is_local_ref(src)
             dst_is_local = self._is_local_ref(dst)
             if not src_is_local and dst_is_local:
@@ -4087,8 +4102,12 @@ class TileASTImporter:
                 cn = _t_call_name(node)
                 if cn in ("clear", "fill", "cumsum", "cummax") and node.args and isinstance(node.args[0], ast.Name):
                     _record(node.args[0].id)
-                elif cn == "copy" and len(node.args) >= 2 and isinstance(node.args[1], ast.Name):
-                    _record(node.args[1].id)
+                elif cn == "copy" and len(node.args) >= 2:
+                    dst = node.args[1]
+                    while isinstance(dst, ast.Subscript):
+                        dst = dst.value
+                    if isinstance(dst, ast.Name):
+                        _record(dst.id)
                 elif cn in ("gemm", "reduce_dot", "dot_scaled", "mac_groups") and len(node.args) >= 3 and isinstance(node.args[2], ast.Name):
                     _record(node.args[2].id)
                 elif cn in ("reduce", "reduce_sum", "reduce_max", "reduce_min", "reduce_abssum", "reduce_absmax", "scan") and len(node.args) >= 2:

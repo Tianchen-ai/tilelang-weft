@@ -57,41 +57,56 @@ def quantize_k_record(value, source, output, part, extreme_policy, chunk):
 
 
 @T.macro
-def quantize_rows(xv, yv, M, K, format, elements, extreme_policy, inverse_policy, rounding, chunk=64):
+def quantize_single_row(xv, yv, row, K, format, elements, extreme_policy, inverse_policy, rounding, chunk=256):
+    with T.level.blocks(K, extent=elements) as part:
+        value = T.load(xv[row, part])
+        if format == "Q8_K":
+            quantize_k_record(value, xv[row, :], yv[row, part], part, extreme_policy, chunk)
+        else:
+            absolute = T.alloc_local((elements,), "float32")
+            maximum = T.alloc_local((1,), "float32")
+            d = T.alloc_local((1,), "float32")
+            inverse = T.alloc_var("float32", init=0)
+            q = T.alloc_local((elements,), "int8")
+            for i in T.Parallel(elements):
+                absolute[i] = T.abs(value[i])
+            T.reduce_max(absolute, maximum, dim=0)
+            d[0] = maximum[0] / 127.0
+            if maximum[0] != 0:
+                inverse = 127.0 / maximum[0] if inverse_policy == "direct" else 1.0 / d[0]
+            for i in T.Parallel(elements):
+                q[i] = T.narrow(value[i] * inverse, "int8", rounding=rounding, saturation=False)
+            T.copy(d, yv[row, part].d)
+            T.copy(q, yv[row, part].q)
+            if format == "Q8_1":
+                wide = T.alloc_local((elements,), "int16")
+                total = T.alloc_local((1,), "int16")
+                scaled = T.alloc_local((1,), "float32")
+                for i in T.Parallel(elements):
+                    wide[i] = T.cast(q[i], "int16")
+                T.reduce_sum(wide, total, dim=0)
+                scaled[0] = T.cast(total[0], "float32") * d[0]
+                T.copy(scaled, yv[row, part].s)
+
+
+@T.macro
+def quantize_rows(xv, yv, M, K, format, elements, extreme_policy, inverse_policy, rounding, chunk=256):
     for row in T.serial(M):
-        with T.level.blocks(K, extent=elements) as part:
-            value = T.load(xv[row, part])
-            if format == "Q8_K":
-                quantize_k_record(value, xv[row, :], yv[row, part], part, extreme_policy, chunk)
-            else:
-                absolute = T.alloc_local((elements,), "float32")
-                maximum = T.alloc_local((1,), "float32")
-                d = T.alloc_local((1,), "float32")
-                inverse = T.alloc_var("float32", init=0)
-                q = T.alloc_local((elements,), "int8")
-                for i in T.Parallel(elements):
-                    absolute[i] = T.abs(value[i])
-                T.reduce_max(absolute, maximum, dim=0)
-                d[0] = maximum[0] / 127.0
-                if maximum[0] != 0:
-                    inverse = 127.0 / maximum[0] if inverse_policy == "direct" else 1.0 / d[0]
-                for i in T.Parallel(elements):
-                    q[i] = T.narrow(value[i] * inverse, "int8", rounding=rounding, saturation=False)
-                T.copy(d, yv[row, part].d)
-                T.copy(q, yv[row, part].q)
-                if format == "Q8_1":
-                    wide = T.alloc_local((elements,), "int16")
-                    total = T.alloc_local((1,), "int16")
-                    scaled = T.alloc_local((1,), "float32")
-                    for i in T.Parallel(elements):
-                        wide[i] = T.cast(q[i], "int16")
-                    T.reduce_sum(wide, total, dim=0)
-                    scaled[0] = T.cast(total[0], "float32") * d[0]
-                    T.copy(scaled, yv[row, part].s)
+        quantize_single_row(xv, yv, row, K, format, elements, extreme_policy, inverse_policy, rounding, chunk)
 
 
 @tilelang.jit(target="weft")
-def quantize(M, K, format="Q8_0", extreme_policy="first", inverse_policy="reciprocal", rounding="dynamic", chunk=64, records=1):
+def quantize(
+    M,
+    K,
+    format="Q8_0",
+    extreme_policy="first",
+    inverse_policy="reciprocal",
+    rounding="dynamic",
+    chunk=256,
+    records=1,
+    cpu_num_threads=0,
+):
     assert format in ("Q8_0", "Q8_1", "Q8_K") and chunk in (32, 64, 128, 256)
     encoding = getattr(F, format)
     elements, record_bytes = encoding.schema.elements, encoding.schema.storage_bits // 8
@@ -102,7 +117,7 @@ def quantize(M, K, format="Q8_0", extreme_policy="first", inverse_policy="recipr
         T.func_attr({"tir.noalias": True})
         xv = T.view(X, shape=(M, K), axes=("m", "k"), abi=True)
         yv = T.view(Output, shape=(M, K), encoding=encoding, axes=("m", "k"), abi=True)
-        with T.Kernel(1):
-            quantize_rows(xv, yv, M, K, format, elements, extreme_policy, inverse_policy, rounding, chunk)
+        with T.Kernel(M, cpu_num_threads=cpu_num_threads) as pid:
+            quantize_single_row(xv, yv, pid, K, format, elements, extreme_policy, inverse_policy, rounding, chunk)
 
     return main

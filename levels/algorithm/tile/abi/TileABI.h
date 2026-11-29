@@ -24,6 +24,7 @@ inline constexpr std::string_view kImeLaneSemanticAttr = "tl.ime_lane_contract";
 // Optional explicit author tile/grain hints preserved by DecisionPass
 inline constexpr std::string_view kAuthorGrainAttr = "tl.author_grain";
 inline constexpr std::string_view kAuthorTileBlockingAttr = "tl.author_tile_blocking";
+inline constexpr std::string_view kBarrierSplitAttr = "tl.barrier_split";
 
 inline constexpr bool isPrimitiveWeftUnary(std::string_view kind) {
   return kind == "neg" || kind == "abs" || kind == "exp" || kind == "exp2" ||

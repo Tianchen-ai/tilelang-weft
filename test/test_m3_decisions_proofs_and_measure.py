@@ -139,13 +139,14 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def _run_ci_dev(*cli_args: str) -> dict[str, Any]:
+def _run_ci_dev(*cli_args: str, output_dir: Path | None = None) -> Any:
     lib = library_path()
     root = _repo_root()
     ci_dev = Path(sys.prefix) / "bin" / "compilerinfra-dev"
     if not ci_dev.is_file():
         ci_dev = Path(sys.executable).parent / "compilerinfra-dev"
-    with tempfile.TemporaryDirectory() as out_dir:
+    with tempfile.TemporaryDirectory() as tmp_out:
+        eff_out = str(output_dir) if output_dir is not None else tmp_out
         cmd = [
             str(ci_dev),
             "--library",
@@ -153,12 +154,15 @@ def _run_ci_dev(*cli_args: str) -> dict[str, Any]:
             "--workspace",
             str(root),
             "--output-dir",
-            out_dir,
+            eff_out,
             *cli_args,
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, f"compilerinfra-dev failed ({proc.returncode}): {proc.stderr}"
-        return json.loads(proc.stdout)
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            return proc.stdout.strip()
 
 
 def _candidates_by_family(report: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
@@ -474,21 +478,27 @@ def test_m3_family2_tile_blocking_cache_tiers_and_preservation():
             assert "16, 32, 64" in pres[0]["value"]
 
 
-def _lower_and_emit_riscv(weftir: str, cpu_target: Any) -> dict[str, Any]:
+def _lower_and_emit_riscv(
+    weftir: str, cpu_target: Any, weft_options_dict: dict[str, Any] | None = None
+) -> dict[str, Any]:
     from dataclasses import asdict
     from weft_core import compiler as weft_compiler
-    from weft_core.options import WeftOptions
+
+    with Compiler(library_path()) as _comp:
+        rt_native = _comp.runtime("weft", "launch.native")
+        opts = rt_native.build_weft_options(
+            {"weft_options": weft_options_dict or {}}, cpu_target
+        )
+        rewrite_bf16 = rt_native.rewrite_riscv_bf16_intrinsic_c
 
     mod = weft_compiler.parse_module(weftir)
     mod.verify()
-    opts = WeftOptions(
-        num_cpu_threads=0,
-        matrix_extension=cpu_target.matrix_extension,
-        data_cache=cpu_target.data_cache,
-    )
     bindings = {**asdict(cpu_target), **asdict(opts)}
     lowered, _ = weft_compiler.lower(mod, bindings)
-    return weft_compiler.emit(lowered)
+    emitted = weft_compiler.emit(lowered)
+    if emitted.get("intrinsic_c"):
+        emitted["intrinsic_c"] = rewrite_bf16(emitted["intrinsic_c"], cpu_target.march)
+    return emitted
 
 
 def test_m3_family3_contraction_engine_isa_gates_narrow_acc_and_ime2_nibble_split():
@@ -1199,10 +1209,16 @@ def test_m3_on_silicon_k3_affinity_and_v100_zvfbfwma_discovery():
                 _selected_by_family(r_bf16)["levels/execution/cpu::contraction-engine"]
                 == "rvv-zvfbfwma"
             )
-            bf16_ir = json.loads(pkg_bf16.decode("utf-8"))["task.weftir"]
+            pkg_doc_bf16 = json.loads(pkg_bf16.decode("utf-8"))
+            bf16_ir = pkg_doc_bf16["task.weftir"]
             assert "weft_kernel.widen" in bf16_ir
-            em_v100 = _lower_and_emit_riscv(bf16_ir, v100_cpu_target)
+            em_v100 = _lower_and_emit_riscv(
+                bf16_ir, v100_cpu_target, pkg_doc_bf16.get("weft_options")
+            )
             assert em_v100["intrinsic_c"]
+            assert "vfwmaccbf16" in em_v100["intrinsic_c"]
+            v100_body = em_v100["intrinsic_c"].split("__attribute__((aligned", 1)[1]
+            assert "weft_bf16_to_f32(" not in v100_body
 
 
 def test_m3_all_216_catalog_bindings_and_x86_amx_ime_execution():
@@ -1332,3 +1348,248 @@ def test_m3_all_216_catalog_bindings_and_x86_amx_ime_execution():
                 y_view = y_full if dec else y_full[:, :N]
                 kern(w_buf, x_buf, y_view)
                 np.testing.assert_allclose(y_view, 0.0)
+
+
+def test_m4_iter1_weft_options_batch_repeat_and_weight_stationary_projection():
+    """Verify M4 Iteration 1 compiler/runtime/kernel upgrades:
+    1. `VectorSchedule` & `SoftwarePipeline` propagate into `weft_options` and produce
+       distinct `weft_options` + distinct emitted `intrinsic_c` / `llvm_ir` across `derive` candidates!
+    2. `load_measured_callable(...).invoke_batch(addrs, rid, threads, repeat_count)` executes
+       `repeat_count` iterations inside `tilelang_host_entry_batch`'s native C loop.
+    3. Multi-row weight-stationary `packed.projection` (`M=16`, `tl.barrier_split=M`) matches
+       `packed.vec_dot` row-by-row across 1T and 4T OpenMP execution.
+    """
+    from dataclasses import asdict
+    from weft_core import compiler as weft_compiler
+    from weft_core.target import CPUTarget
+
+    lib = library_path()
+    fam_vs = "levels/storage/supply::vector-schedule"
+    fam_sp = "levels/storage/supply::software-pipeline"
+
+    v100_cpu_target = CPUTarget(
+        "weft",
+        "riscv64",
+        "rv64gcv_zfh_zvfh_zfbfmin_zvfbfmin_zvfbfwma",
+        "lp64d",
+        256,
+        "none",
+        None,
+    )
+
+    k_silu = activation.elementwise(1024, "silu")
+    k_gemm_loop = linear.matmul(64, 64, 128, block_m=4, block_n=16, block_k=32)
+
+    with Compiler(lib) as base:
+        base_cfg = base.describe()["configuration"]
+
+        # 1a. Distinct VectorSchedule candidates on rvv-v100 -> distinct weft_options & intrinsic_c
+        vs_srcs: dict[str, str] = {}
+        vs_opts: dict[str, dict[str, Any]] = {}
+        for cid in ("vec_m1_u1_none", "vec_m2_u4_none"):
+            fam_cfg = copy.deepcopy(base_cfg["nodes"]["supply"]["decisions"][fam_vs])
+            fam_cfg["candidate"] = cid
+            cfg_c = {
+                "nodes": {"supply": {"decisions": {fam_vs: fam_cfg}}},
+                "exits": {"weft": {"options": PROFILES_6["rvv-v100"]}},
+            }
+            with base.derive(cfg_c) as cc:
+                pkg_b = cc.compile(k_silu._root_bytes, exit="weft")
+                doc = json.loads(pkg_b.decode("utf-8"))
+                vs_opts[cid] = doc["weft_options"]
+                em = _lower_and_emit_riscv(doc["task.weftir"], v100_cpu_target, doc["weft_options"])
+                vs_srcs[cid] = em["intrinsic_c"]
+
+        assert vs_opts["vec_m1_u1_none"]["lmul_eighths"] == 8
+        assert vs_opts["vec_m1_u1_none"]["unroll"] == 1
+        assert vs_opts["vec_m2_u4_none"]["lmul_eighths"] == 16
+        assert vs_opts["vec_m2_u4_none"]["unroll"] == 4
+        assert vs_srcs["vec_m1_u1_none"] != vs_srcs["vec_m2_u4_none"]
+
+        # 1b. Distinct SoftwarePipeline candidates -> distinct pipeline_depth & emitted code
+        sp_srcs: dict[str, str] = {}
+        sp_opts: dict[str, dict[str, Any]] = {}
+        for cid in ("stages_1", "stages_2"):
+            fam_cfg = copy.deepcopy(base_cfg["nodes"]["supply"]["decisions"][fam_sp])
+            fam_cfg["candidate"] = cid
+            cfg_c = {
+                "nodes": {"supply": {"decisions": {fam_sp: fam_cfg}}},
+                "exits": {"weft": {"options": PROFILES_6["rvv-v100"]}},
+            }
+            with base.derive(cfg_c) as cc:
+                pkg_b = cc.compile(k_gemm_loop._root_bytes, exit="weft")
+                doc = json.loads(pkg_b.decode("utf-8"))
+                sp_opts[cid] = doc["weft_options"]
+                em = _lower_and_emit_riscv(doc["task.weftir"], v100_cpu_target, doc["weft_options"])
+                sp_srcs[cid] = em["intrinsic_c"]
+
+        assert sp_opts["stages_1"]["pipeline_depth"] == 1
+        assert sp_opts["stages_2"]["pipeline_depth"] == 2
+        assert sp_srcs["stages_1"] != sp_srcs["stages_2"]
+
+        # Also verify `compilerinfra_dev` Scope + Catalog `derive` -> `compare` reports concrete IR & package diffs!
+        import asyncio
+        from compilerinfra_dev.actions import Catalog
+        from compilerinfra_dev.scope import Scope
+
+        with tempfile.TemporaryDirectory() as cmp_tmp:
+            cmp_dir = Path(cmp_tmp)
+            f1 = copy.deepcopy(base_cfg["nodes"]["supply"]["decisions"][fam_sp])
+            f1["candidate"] = "stages_1"
+            f2 = copy.deepcopy(base_cfg["nodes"]["supply"]["decisions"][fam_sp])
+            f2["candidate"] = "stages_2"
+            src_ir_p = cmp_dir / "gemm.root.mlir"
+            src_ir_p.write_bytes(k_gemm_loop._root_bytes)
+
+            async def _run_derive_and_compare() -> tuple[Any, Any]:
+                dev_scope = Scope(_repo_root(), cmp_dir / "out", lib, "development")
+                try:
+                    cat = Catalog(dev_scope)
+                    c1 = await cat.invoke(
+                        "derive",
+                        {
+                            "configuration": {
+                                "nodes": {"supply": {"decisions": {fam_sp: f1}}},
+                                "exits": {"weft": {"options": PROFILES_6["rvv-v100"]}},
+                            }
+                        },
+                    )
+                    c2 = await cat.invoke(
+                        "derive",
+                        {
+                            "configuration": {
+                                "nodes": {"supply": {"decisions": {fam_sp: f2}}},
+                                "exits": {"weft": {"options": PROFILES_6["rvv-v100"]}},
+                            }
+                        },
+                    )
+                    diff_alloc = await cat.invoke(
+                        "compare",
+                        {
+                            "input": str(src_ir_p),
+                            "exit": "weft",
+                            "through": "supply@allocated",
+                            "compiler": c2 if isinstance(c2, str) else c2["compiler"],
+                            "baseline": c1 if isinstance(c1, str) else c1["compiler"],
+                        },
+                    )
+                    diff_pkg = await cat.invoke(
+                        "compare",
+                        {
+                            "input": str(src_ir_p),
+                            "exit": "weft",
+                            "through": "weft@callable",
+                            "compiler": c2 if isinstance(c2, str) else c2["compiler"],
+                            "baseline": c1 if isinstance(c1, str) else c1["compiler"],
+                        },
+                    )
+                    return diff_alloc, diff_pkg
+                finally:
+                    dev_scope.close()
+
+            cmp_alloc, cmp_pkg = asyncio.run(_run_derive_and_compare())
+            assert cmp_alloc["changed"] is True and cmp_alloc["diff"]
+            assert cmp_pkg["changed"] is True and "pipeline_depth" in cmp_pkg["diff"]
+
+        # 2. Native C `invoke_batch` executes exact `repeat_count` iterations in C!
+        @tilelang.jit(target="weft")
+        def k_inc_inplace():
+            @T.prim_func
+            def main(Buf: T.Tensor((64,), "float32")):
+                bv = T.view(Buf, shape=(64,), axes=("n",), abi=True)
+                with T.Kernel(1):
+                    v = T.load(bv[0:64])
+                    out = T.alloc_local((64,), "float32")
+                    for i in T.Parallel(64):
+                        out[i] = v[i] + 1.0
+                    T.copy(out, bv[0:64])
+
+            return main
+
+        inc_kern = k_inc_inplace()
+        cimeas_b, _ = base.compile_measured(inc_kern._root_bytes, exit="weft")
+        hdr, pld = unpack_cimeas(cimeas_b)
+        with tempfile.TemporaryDirectory() as btmp:
+            rt_weft = base.runtime("weft")
+            mcall = rt_weft.load_measured_callable(
+                header=hdr,
+                payload=pld,
+                case=None,
+                profile="x86-1t",
+                threads=1,
+                work_dir=Path(btmp) / "mbatch",
+            )
+            try:
+                buf = np.zeros((64,), dtype=np.float32)
+                mcall.invoke([buf.ctypes.data], "0", 1)
+                np.testing.assert_allclose(buf, 1.0)
+                mcall.invoke_batch([buf.ctypes.data], "0", 1, 7)
+                np.testing.assert_allclose(buf, 8.0)
+            finally:
+                mcall.close()
+
+    # 3. Multi-row weight-stationary `packed.projection` (M=16) matches `vec_dot` under 1T & 4T
+    from tilelang.kernels.packed import table_sizes
+    from tilelang.kernels import preparation
+
+    rng = np.random.default_rng(123)
+    M_p, N_p, K_p = 16, 32, 256
+    x_f32 = rng.uniform(-1.0, 1.0, size=(M_p, K_p)).astype(np.float32)
+    for fmt, act_fmt in (
+        ("Q4_0", "Q8_0"),
+        ("Q4_K", "Q8_K"),
+        ("IQ1_S", "Q8_K"),
+        ("IQ4_XS", "Q8_K"),
+        ("NVFP4", "Q8_0"),
+        ("Q1_0", "Q8_0"),
+    ):
+        enc_w = getattr(W.formats.ggml, fmt)
+        enc_a = getattr(W.formats.ggml, act_fmt)
+        w_bytes = (K_p // enc_w.schema.elements) * (enc_w.schema.storage_bits // 8)
+        a_bytes = (K_p // enc_a.schema.elements) * (enc_a.schema.storage_bits // 8)
+        w_raw = np.zeros((N_p, w_bytes), dtype=np.uint8)
+        # Populate benign scale + payload bytes so IEEE arithmetic is well-conditioned (non-NaN)
+        w_raw[:, 2:] = rng.integers(0, 256, size=(N_p, w_bytes - 2), dtype=np.uint8)
+        f16_scales = rng.uniform(0.05, 0.25, size=(N_p,)).astype(np.float16).view(np.uint8).reshape(N_p, 2)
+        if fmt not in ("IQ1_M", "MXFP4", "NVFP4", "Q4_K", "Q5_K", "Q2_K", "Q6_K", "TQ1_0", "TQ2_0"):
+            w_raw[:, :2] = f16_scales
+        elif fmt in ("Q4_K", "Q5_K", "Q2_K"):
+            w_raw[:, :2] = f16_scales
+            w_raw[:, 2:4] = (f16_scales[:, :2] & np.uint8(0x3F))
+        elif fmt == "Q6_K":
+            w_raw[:, -2:] = f16_scales
+        elif fmt in ("TQ1_0", "TQ2_0"):
+            w_raw[:, -2:] = f16_scales
+        elif fmt == "IQ1_M":
+            w_raw[:, -8:] = np.uint8(0x10)
+        elif fmt == "MXFP4":
+            w_raw[:, 0] = np.uint8(126)
+        elif fmt == "NVFP4":
+            w_raw[:, :4] = np.uint8(56)
+
+        gs, ss, cs, scs, hs, ps = table_sizes(fmt)
+        grid = rng.integers(-3, 4, size=(gs,), dtype=np.int8) if gs else np.zeros((0,), dtype=np.int8)
+        signs = rng.choice(np.array([-1, 1], dtype=np.int8), size=(ss,)) if ss else np.zeros((0,), dtype=np.int8)
+        cb = np.arange(-8, 8, dtype=np.int8) if cs else np.zeros((0,), dtype=np.int8)
+        sc_lut = np.linspace(0.01, 0.5, scs, dtype=np.float32) if scs else np.zeros((0,), dtype=np.float32)
+        hb_lut = (np.arange(hs, dtype=np.uint16).view(np.float16).astype(np.float32) if hs else np.zeros((0,), dtype=np.float32))
+        if hs:
+            hb_lut = np.where(np.isfinite(hb_lut), np.clip(hb_lut, -1.0, 1.0), 0.125).astype(np.float32)
+        pw_lut = np.array([1, 3, 9, 27, 81], dtype=np.uint32) if ps else np.zeros((0,), dtype=np.uint32)
+
+        k_q = preparation.quantize(M_p, K_p, format=act_fmt, extreme_policy="first", inverse_policy="reciprocal")
+        xq_ref = np.zeros((M_p, a_bytes), dtype=np.uint8)
+        k_q(x_f32, xq_ref, threads=1)
+
+        k_vd = packed.vec_dot(N_p, K_p, format=fmt, activation=act_fmt)
+        y_ref = np.zeros((M_p, N_p), dtype=np.float32)
+        for m in range(M_p):
+            k_vd(w_raw, xq_ref[m], y_ref[m], grid, signs, cb, sc_lut, hb_lut, pw_lut, threads=1)
+
+        k_proj = packed.projection(M_p, N_p, K_p, format=fmt, activation=act_fmt, extreme_policy="first", inverse_policy="reciprocal")
+        for th in (1, 4):
+            xq_ws = np.zeros((M_p, a_bytes), dtype=np.uint8)
+            y_got = np.full((M_p, N_p), -999.0, dtype=np.float32)
+            k_proj(w_raw, x_f32, xq_ws, y_got, grid, signs, cb, sc_lut, hb_lut, pw_lut, threads=th)
+            np.testing.assert_allclose(y_got, y_ref, rtol=1e-4, atol=1e-4, err_msg=f"{fmt} M={M_p} threads={th}")
+

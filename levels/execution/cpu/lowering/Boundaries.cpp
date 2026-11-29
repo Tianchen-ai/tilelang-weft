@@ -54,12 +54,17 @@ struct FormCpuCohortPass
         cohort->setAttr("ci.semantics", sem);
       if (auto dm = prog->getAttr("denormal-fp-math"))
         cohort->setAttr("denormal-fp-math", dm);
+      if (auto bs = prog->getAttr(tab::kBarrierSplitAttr))
+        cohort->setAttr(tab::kBarrierSplitAttr, bs);
 
-      // Preserve explicit author work-partition (`cpu_num_threads > 0` or `tl.author_grain`)
-      // WITHOUT hardcoding defaults when unspecified!
+      // Preserve explicit author work-partition ONLY when `cpu_num_threads > 0`
+      // is explicitly pinned; if only `tl.author_grain` is given, forward it as a
+      // hint so `WorkPartition` still scales threads up to target cores!
       auto authorGrain = prog->getAttrOfType<IntegerAttr>(tab::kAuthorGrainAttr);
-      if (prog.getCpuNumThreads() > 0 || authorGrain) {
-        int64_t t = prog.getCpuNumThreads() > 0 ? prog.getCpuNumThreads() : 1;
+      if (authorGrain)
+        cohort->setAttr(tab::kAuthorGrainAttr, authorGrain);
+      if (prog.getCpuNumThreads() > 0) {
+        int64_t t = prog.getCpuNumThreads();
         int64_t g = authorGrain ? std::max<int64_t>(1, authorGrain.getInt()) : 1;
         StringRef axis = prog.getPidCount() >= 2
                              ? "tile_2d"

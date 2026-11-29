@@ -124,6 +124,7 @@ inline SupplyWorkloadGeometry analyzeSupplyGeometry(mlir::Operation *rootOp) {
       viewShapes.push_back(dims);
   });
 
+  int64_t microM = 1, microN = 1;
   scope->walk([&](mlir::Operation *op) {
     if (llvm::isa<tc::ContractOp, tc::DotOp, tl::MacGroupsOp>(op)) {
       g.hasContraction = true;
@@ -143,8 +144,10 @@ inline SupplyWorkloadGeometry analyzeSupplyGeometry(mlir::Operation *rootOp) {
         g.elemBytes = static_cast<int64_t>(rb);
       }
       if (oSt && oSt.hasRank() && oSt.getRank() >= 2) {
-        g.bm = std::max<int64_t>(1, oSt.getDimSize(0));
-        g.bn = std::max<int64_t>(1, oSt.getDimSize(1));
+        microM = std::max<int64_t>(microM, std::max<int64_t>(1, oSt.getDimSize(0)));
+        microN = std::max<int64_t>(microN, std::max<int64_t>(1, oSt.getDimSize(1)));
+        g.bm = microM;
+        g.bn = microN;
       }
       if (lSt && lSt.hasRank() && lSt.getRank() >= 1)
         g.bk = std::max<int64_t>(1, lSt.getShape().back());
@@ -202,9 +205,19 @@ inline SupplyWorkloadGeometry analyzeSupplyGeometry(mlir::Operation *rootOp) {
   g.stageBytes =
       std::max(512.0, effBM * effBK * g.actBytesPerElem +
                           effBK * effBN * g.unpackedWeightBytesPerElem);
-  g.accGroups = std::clamp<int64_t>(static_cast<int64_t>(std::ceil(effBM * effBN / 32.0)), 2, 8);
+  int64_t microElems = microM * microN;
+  g.accGroups = (g.hasContraction && !g.isQuantized && microM > 1 && microN > 1)
+                    ? std::clamp<int64_t>((microElems + 15) / 16, 2, 13)
+                    : std::clamp<int64_t>(
+                          static_cast<int64_t>(std::ceil(effBM * effBN / 32.0)),
+                          2, 8);
   g.stageGroups = g.isQuantized ? 6 : 4;
-  g.baseLiveVecGroups = g.isQuantized ? (g.lutEntries > 0 ? 8 : 6) : 4;
+  g.baseLiveVecGroups =
+      g.isQuantized
+          ? (g.lutEntries > 0 ? 8 : 6)
+          : ((g.hasContraction && microM > 1 && microN > 1)
+                 ? (microElems >= 256 ? 15 : std::max<int64_t>(4, g.accGroups + 2))
+                 : 4);
   g.innerElems = std::max<int64_t>(64, g.hasContraction ? g.k : g.n);
   return g;
 }
@@ -226,6 +239,22 @@ inline llvm::Error verifyPanelReplaySafety(mlir::Operation *progOp) {
   llvm::DenseMap<mlir::Value, llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>, 4>>
       readsByOrigin;
 
+  // Collect external containers explicitly written inside the program (workspace
+  // or accumulator outputs); panel-residency only hoists read-only input tensors,
+  // while still catching MayAlias clobbers when an input aliases a written output!
+  llvm::DenseSet<mlir::Value> writtenOrigins;
+  progOp->walk([&](mlir::Operation *op) {
+    mlir::Value dstHandle;
+    if (auto cm = llvm::dyn_cast<tl::CommitOp>(op))
+      dstHandle = cm.getSlice();
+    else if (auto ps = llvm::dyn_cast<tl::PtrStoreOp>(op))
+      dstHandle = ps.getPtr();
+    if (!dstHandle)
+      return;
+    if (mlir::Value wo = tab::traceMemoryOrigin(dstHandle))
+      writtenOrigins.insert(wo);
+  });
+
   progOp->walk([&](mlir::Operation *op) {
     mlir::Value handle;
     if (auto adm = llvm::dyn_cast<tl::AdmitOp>(op))
@@ -236,6 +265,8 @@ inline llvm::Error verifyPanelReplaySafety(mlir::Operation *progOp) {
       return;
     mlir::Value origin = tab::traceMemoryOrigin(handle);
     if (!origin || !llvm::isa<mlir::BlockArgument>(origin))
+      return;
+    if (writtenOrigins.contains(origin))
       return;
     readsByOrigin[origin].push_back({op, handle});
   });

@@ -88,8 +88,11 @@ struct FormSupplyPass
       for (llvm::StringRef attrName :
            {llvm::StringRef("ci.semantics"),
             llvm::StringRef("denormal-fp-math"),
+            llvm::StringRef("tl.barrier_split"),
             llvm::StringRef(cab::kWorkPartitionAttr),
-            llvm::StringRef(cab::kTileBlockingAttr)}) {
+            llvm::StringRef(cab::kTileBlockingAttr),
+            llvm::StringRef(cab::kContractionEngineAttr),
+            llvm::StringRef(cab::kContractionImplAttr)}) {
         if (auto attr = c->getAttr(attrName))
           prog->setAttr(attrName, attr);
       }
@@ -124,9 +127,9 @@ struct StageSupplyPass
           bad = true;
           return;
         }
-        if (loop.getHasPipeline()) {
+        if (loop.getHasPipeline() && s >= 1) {
           hasAuthorPipeline = true;
-          authorStages = std::max<int64_t>(authorStages, std::max<int64_t>(1, s));
+          authorStages = std::max<int64_t>(authorStages, s);
         }
       });
       // Honor explicit author `T.Pipelined(num_stages=k)` via `action = "preserved"`!

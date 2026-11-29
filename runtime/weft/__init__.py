@@ -9,7 +9,9 @@ from runtime.weft.binding.target import Target, discover_weft_scope
 from runtime.weft.launch.native import (
     MeasuredWeftCallable,
     WeftCompiledArtifact,
+    build_weft_options,
     create_measured_callable,
+    rewrite_riscv_bf16_intrinsic_c,
 )
 
 
@@ -38,6 +40,8 @@ __all__ = [
     "MeasuredWeftCallable",
     "Target",
     "WeftCompiledArtifact",
+    "build_weft_options",
     "discover_weft_scope",
     "load_measured_callable",
+    "rewrite_riscv_bf16_intrinsic_c",
 ]
