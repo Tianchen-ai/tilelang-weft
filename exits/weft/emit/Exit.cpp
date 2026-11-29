@@ -1677,14 +1677,26 @@ TerminalPrinter buildWeftTerminalPrinter() {
         c.line("{");
         c.indent++;
         c.line("(void)weft_kernel_take_status(NULL, 0);");
-        c.line("#pragma omp for schedule(static, eff_grain)");
-        c.line("for (int64_t job = 0; job < total_jobs; ++job) {");
-        c.indent++;
-        c.line("if (__atomic_load_n(&host_status, __ATOMIC_RELAXED) != 0) continue;");
-        c.line("const int64_t pid0 = job % grid0;");
-        c.line("const int64_t rem = job / grid0;");
-        c.line("const int64_t pid1 = rem % grid1;");
-        c.line("const int64_t pid2 = rem / grid1;");
+        if (useNarrowIdx) {
+          c.line("const int32_t g0_n = (int32_t)grid0, g1_n = (int32_t)grid1, tj_n = (int32_t)total_jobs;");
+          c.line("#pragma omp for schedule(static, eff_grain)");
+          c.line("for (int32_t job = 0; job < tj_n; ++job) {");
+          c.indent++;
+          c.line("if (__atomic_load_n(&host_status, __ATOMIC_RELAXED) != 0) continue;");
+          c.line("const int32_t pid0 = job % g0_n;");
+          c.line("const int32_t rem = job / g0_n;");
+          c.line("const int32_t pid1 = rem % g1_n;");
+          c.line("const int32_t pid2 = rem / g1_n;");
+        } else {
+          c.line("#pragma omp for schedule(static, eff_grain)");
+          c.line("for (int64_t job = 0; job < total_jobs; ++job) {");
+          c.indent++;
+          c.line("if (__atomic_load_n(&host_status, __ATOMIC_RELAXED) != 0) continue;");
+          c.line("const int64_t pid0 = job % grid0;");
+          c.line("const int64_t rem = job / grid0;");
+          c.line("const int64_t pid1 = rem % grid1;");
+          c.line("const int64_t pid2 = rem / grid1;");
+        }
         c.line("(void)pid0; (void)pid1; (void)pid2;");
         c.line(invoke);
         c.line("char task_err[512];");

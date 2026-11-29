@@ -237,6 +237,30 @@ def test_m3_readiness_parity_and_calibrations_and_hygiene():
             txt = py_file.read_text(encoding="utf-8")
             assert "weft_core" not in txt, f"unexpected weft_core reference in {py_file}"
 
+    # Production venv hygiene: `import tilelang` must succeed even when `pytest` is absent!
+    no_pytest_proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "\n".join(
+                [
+                    "import sys",
+                    "sys.modules['pytest'] = None",
+                    f"sys.path.insert(0, {str(root / 'frontend' / 'python')!r})",
+                    "import tilelang, tilelang.weft, tilelang.testing",
+                    "@tilelang.testing.requires_cuda",
+                    "def _dummy():",
+                    "    return 42",
+                    "assert _dummy() == 42",
+                ]
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert no_pytest_proc.returncode == 0, f"import tilelang without pytest failed: {no_pytest_proc.stderr}"
+
 
 def test_m3_semantic_references_fp_vs_narrow_separation():
     readiness = _run_ci_dev("inspect", "readiness", '{"exit": "weft"}')
@@ -686,7 +710,11 @@ def test_m3_proofs_h_narrow_address_tail_access_and_arena_reuse():
         return main
 
     s_exact = k_exact_32()
-    assert "/* addr_bits=32 (int32_t) */" in s_exact.get_kernel_source("host")
+    exact_host = s_exact.get_kernel_source("host")
+    assert "/* addr_bits=32 (int32_t) */" in exact_host
+    # Both serial and `#pragma omp for` multi-threaded grid loops must use 32-bit division!
+    assert exact_host.count("for (int32_t job = 0; job < tj_n; ++job)") == 2
+    assert "for (int64_t job = 0; job < total_jobs; ++job)" not in exact_host
     assert 'tl.addr_bits = 32 : i32, tl.tail = "exact_in_bounds"' in s_exact.get_kernel_source("weftir")
 
     s_nondiv = k_nondiv_tail()
@@ -703,6 +731,7 @@ def test_m3_proofs_h_narrow_address_tail_access_and_arena_reuse():
         pkg_huge, _ = comp.compile_runtime(k_huge_64._fn().to_json_bytes() if False else tilelang.JITKernel(k_huge_64.__wrapped__())._root_bytes, exit="weft")
         huge_doc = json.loads(pkg_huge.decode("utf-8"))
         assert "/* addr_bits=64 (int64_t) */" in huge_doc["host"]
+        assert huge_doc["host"].count("for (int64_t job = 0; job < total_jobs; ++job)") == 2
         assert "tl.addr_bits = 64 : i32" in huge_doc["task.weftir"]
 
     # Disjoint-scope Arena reuse stays on stack (49152 <= 65536)
