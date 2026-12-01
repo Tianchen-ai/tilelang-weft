@@ -44,9 +44,11 @@ def test_product_layout_and_doctor():
 
     desc = tilelang.layout()
     assert desc["product"]["name"] == "tilelang_weft"
-    assert desc["product"]["version"] == "2.0.0"
+    assert desc["product"].get("release_version", desc["product"]["version"]) == "2.0.0"
+    assert desc["product"]["version"].startswith("2.0.0")
     assert [lv["name"] for lv in desc["levels"]] == ["algorithm", "execution", "storage"]
     assert "weft" in desc["exits"]
+    assert desc["exits"]["weft"]["device_kind"] == "cpu"
 
     doc = tilelang.doctor()
     assert doc["exits"]["weft"]["valid"] is True

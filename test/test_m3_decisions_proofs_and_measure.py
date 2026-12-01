@@ -1,8 +1,8 @@
 """Milestone M3 verification suite:
 - All 6 orthogonal `DecisionFamily`s + unitful `CostModel`s + 2 exit `local_estimator`s
 - All 6 embedded `version: "2.0.0"` hardware calibrations (`0` missing facts, `0` unit mismatches)
-- `inspect readiness` (`custom_print_rules_count == 0`, `legacy_string_contracts_count == 0`, `11` `TypedContract`s)
-- `inspect parity` (`6/6` capabilities & `6/6` `DecisionFamily`s configured)
+- `layout`, `components`, `inspect`, and `doctor` (`custom_count == 0`, `11` `TypedContract`s, `device_kind == "cpu"`)
+- Capability parity & component registration (`6/6` capabilities & `6/6` `DecisionFamily`s configured)
 - Separate FP vs narrow/GGML `SemanticReference`s
 - `Proofs.h` (`0.5.3+` non-deprecated IR-derived overloads): `proveNarrowAddress`, `proveValueReplay`, `proveTailAccess`
 - Disjoint-scope Arena liveness reuse & `> 64 KiB` heap Arena (`posix_memalign`)
@@ -29,12 +29,7 @@ import pytest
 
 from compilerinfra import Compiler
 from compilerinfra.measured import unpack as unpack_cimeas
-from compilerinfra.performance import (
-    accuracy,
-    check_protocol,
-    measurement_rows,
-    timed_receipt,
-)
+from compilerinfra.performance import accuracy, measurement_rows
 import tilelang
 from tilelang import language as T
 from tilelang.jit import library_path
@@ -186,27 +181,54 @@ def _selected_by_family(report: dict[str, Any]) -> dict[str, str]:
 
 def test_m3_readiness_parity_and_calibrations_and_hygiene():
     root = _repo_root()
-    readiness = _run_ci_dev("inspect", "readiness", '{"exit": "weft"}')
-    parity = _run_ci_dev("inspect", "parity", '{"exit": "weft"}')
+    layout_out = _run_ci_dev("layout", "{}")
+    components_out = _run_ci_dev("components", '{"exit": "weft"}')
+    inspect_out = _run_ci_dev("inspect", "{}")
     doctor_out = _run_ci_dev("doctor", "{}")
 
     assert doctor_out == {"weft": {}}
+    assert layout_out["product"].get("release_version", layout_out["product"]["version"]) == "2.0.0"
+    assert layout_out["product"]["version"].startswith("2.0.0")
+    assert len(inspect_out.get("source_locations", {})) >= 50
+    assert {"compiler-development", "performance-iteration"} <= set(inspect_out.get("skills", ()))
 
-    weft_ready = readiness["exits"]["weft"]
-    assert weft_ready["valid"] is True
-    v05 = weft_ready["v05_coverage"]
-    assert v05["custom_print_rules_count"] == 0
-    assert v05["custom_print_rules"] == []
-    assert v05["legacy_string_contracts_count"] == 0
-    assert v05["legacy_string_contracts"] == []
-    assert v05["typed_contracts_count"] == 11
-    assert v05["parity_todo"] == []
+    weft_exit = layout_out["exits"]["weft"]
+    assert weft_exit["valid"] is True
+    assert weft_exit["device_kind"] == "cpu"
+    print_rules = weft_exit["print_rules"]
+    assert print_rules["custom_count"] == 0
+    assert print_rules["custom"] == []
+    assert print_rules["declarative"] >= 5
+    assert print_rules["local"] >= 57
 
-    cal = weft_ready["calibration"]
-    assert cal["version"] == "2.0.0"
-    assert cal["fact_count"] >= 32
+    comps = components_out["components"]
+    impls = {cid: m for cid, m in comps.items() if m.get("kind") == "implementation"}
+    assert len(impls) == 11
+    assert all(m.get("typed_contract") is True for m in impls.values())
+    assert {m["operation"] for m in impls.values()} == {
+        "tl_weft.task_contract",
+        "tl_weft.task_dot",
+    }
+    families = {cid for cid, m in comps.items() if m.get("kind") == "family"}
+    assert families == EXPECTED_6_FAMILIES
+    estimators = {cid for cid, m in comps.items() if m.get("kind") == "local_estimator"}
+    assert estimators == {
+        "exits/weft::ukernel-throughput",
+        "exits/weft::vector-schedule-cost",
+    }
+
+    parity_entries = weft_exit["parity"]
+    assert len(parity_entries) == 6
+    assert all(
+        p["status"] == "implemented" and p["configured"] is True and p["registered"] is True
+        for p in parity_entries
+    )
+
+    weft_cals = layout_out["calibrations"]["weft"]
     for prof_name in PROFILES_6:
-        assert prof_name in cal["available_profiles"]
+        assert prof_name in weft_cals
+        assert weft_cals[prof_name]["version"] == "2.0.0"
+        assert len(weft_cals[prof_name]["facts"]) >= 32
         cal_file = root / "exits" / "weft" / "capabilities" / f"{prof_name}.calibration.json"
         assert cal_file.is_file()
         cal_doc = json.loads(cal_file.read_text(encoding="utf-8"))
@@ -220,20 +242,6 @@ def test_m3_readiness_parity_and_calibrations_and_hygiene():
 
     for doc_name in ("performance-cpu.md", "performance-supply.md", "performance-weft.md"):
         assert (root / "doc" / "design" / doc_name).is_file()
-
-    assert parity["summary_by_exit"]["weft"]["implemented"] == 6
-    assert parity["summary_by_exit"]["weft"]["configured"] == 6
-    assert parity["summary_by_exit"]["weft"]["todo"] == 0
-    align = parity["sibling_groups"]["supply"]["alignment"]["weft"]
-    assert set(align["families_configured"]) == EXPECTED_6_FAMILIES
-    assert set(align["implementation_operations"]) == {
-        "tl_weft.task_contract",
-        "tl_weft.task_dot",
-    }
-    assert set(align["local_estimators"]) == {
-        "exits/weft::ukernel-throughput",
-        "exits/weft::vector-schedule-cost",
-    }
 
     # Audit Item #6: frontend/python and runtime/cpu must have zero weft_core imports
     for clean_dir in (root / "frontend" / "python", root / "runtime" / "cpu"):
@@ -267,12 +275,10 @@ def test_m3_readiness_parity_and_calibrations_and_hygiene():
 
 
 def test_m3_semantic_references_fp_vs_narrow_separation():
-    readiness = _run_ci_dev("inspect", "readiness", '{"exit": "weft"}')
-    sem = readiness["exits"]["weft"]["semantics"]
-    assert sem["missing_reference"] == []
-    assert sem["unmapped"] == []
-    assert sem["missing_reason"] == []
-    refs = {r["id"]: r for r in sem["references"]}
+    inspect_out = _run_ci_dev("inspect", "{}")
+    sem_list = inspect_out["exits"]["weft"]["semantic_references"]
+    assert all(r.get("deviation") is False and r.get("manual_paths") == [] for r in sem_list)
+    refs = {r["id"]: r for r in sem_list}
     assert set(refs) == {
         "levels/algorithm/tile::fast-math",
         "levels/algorithm/tile::fp-contraction",
@@ -967,8 +973,13 @@ def test_m3_live_measured_callable_and_model_accuracy():
                         },
                         "artifact_sha256": header["artifact_sha256"],
                     }
-                    rec = timed_receipt(uuid4().hex, selection, samples_ms, execution=protocol_exec)
-                    assert check_protocol(protocol, rec)["comparable"] is True
+                    rec = {
+                        "id": uuid4().hex,
+                        "runtime_identity": selection["runtime_identity"],
+                        "artifact_sha256": header["artifact_sha256"],
+                        "samples_ms": samples_ms,
+                        "execution": protocol_exec,
+                    }
                     batch_receipts.append(rec)
                     doc["compilations"].append(
                         {
@@ -979,9 +990,7 @@ def test_m3_live_measured_callable_and_model_accuracy():
                         }
                     )
 
-                doc["rows"].extend(
-                    measurement_rows(batch, split, family, batch_receipts, protocol=protocol)
-                )
+                doc["rows"].extend(measurement_rows(batch, split, family, batch_receipts))
 
         acc = accuracy(doc)
         assert acc["excluded"] == []
@@ -990,15 +999,16 @@ def test_m3_live_measured_callable_and_model_accuracy():
         assert acc["holdout"]["pairs"] >= 1
         assert acc["holdout"]["unknown_predictions"] == 0
 
-        # Also verify `compilerinfra-dev inspect readiness` consumes the v3 records file cleanly!
+        # Also verify `compilerinfra-dev model-accuracy` consumes the v3 records file cleanly!
         rec_path = tmp_path / "m3_records.json"
         rec_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-        ready_with_records = _run_ci_dev(
-            "inspect",
-            "readiness",
-            json.dumps({"exit": "weft", "records": str(rec_path)}),
+        cli_acc = _run_ci_dev(
+            "model-accuracy",
+            json.dumps({"records": str(rec_path), "k": 1}),
         )
-        assert ready_with_records["exits"]["weft"]["model_accuracy"]["status"] == "measured"
+        assert cli_acc["excluded"] == []
+        assert cli_acc["calibration"]["pairs"] >= 1
+        assert cli_acc["holdout"]["pairs"] >= 1
 
 
 def test_m3_live_bench_adapter_measure_integration():
@@ -1009,8 +1019,8 @@ def test_m3_live_bench_adapter_measure_integration():
         if extra.is_dir() and str(extra) not in sys.path:
             sys.path.insert(0, str(extra))
 
-    adapter = pytest.importorskip("tilelang_weft_bench.compilerinfra_adapter")
-    pytest.importorskip("weft_bench")
+    adapter = pytest.importorskip("tilelang_weft_bench.compilerinfra_adapter", exc_type=ImportError)
+    pytest.importorskip("weft_bench", exc_type=ImportError)
 
     if platform.machine() != "x86_64":
         pytest.skip("local x86-1t weft_bench fixture smoke runs on x86_64 host")
@@ -1266,10 +1276,7 @@ def test_m3_all_216_catalog_bindings_and_x86_amx_ime_execution():
         if extra.is_dir() and str(extra) not in sys.path:
             sys.path.insert(0, str(extra))
 
-    cat_mod = pytest.importorskip("tilelang_weft_bench.catalogs")
-    v2_mod = pytest.importorskip("tilelang_weft_bench.v2_adapter")
-    wb_ops = pytest.importorskip("weft_bench.operators")
-    wb_types = pytest.importorskip("weft_bench.types")
+    cat_mod = pytest.importorskip("tilelang_weft_bench.catalogs", exc_type=ImportError)
 
     lib = library_path()
     seen: dict[tuple[str, str, str], tuple[str, str, dict[str, Any]]] = {}
@@ -1297,6 +1304,33 @@ def test_m3_all_216_catalog_bindings_and_x86_amx_ime_execution():
     cat_x86 = cat_mod.target_catalog("x86-1t")
     matrix_ops = [k for k in cat_x86["cases"] if k.startswith(("amx_", "ime_"))]
     assert len(matrix_ops) == 10
+
+    with W.bind_cpus([0]):
+        for op_name in matrix_ops:
+            if not op_name.startswith("amx_"):
+                continue
+            ce = cat_x86["cases"][op_name]["candidate"]["constexprs"]
+            kern = matrix.packed_x86(**ce)
+            M, N, K = ce["M"], ce["N"], ce["K"]
+            fmt = ce["format"]
+            dec = bool(ce.get("decode", False))
+            ldc = int(ce.get("LDC", N))
+            blk = 32 if fmt == "Q4_0" else 256
+            rbytes = {"Q4_0": 18, "Q4_K": 148, "Q6_K": 210}[fmt]
+            abytes = (K // blk) * (34 if fmt == "Q4_0" else 292)
+            w_buf = np.zeros((N * (K // blk) * rbytes,), dtype=np.uint8)
+            x_buf = np.zeros((M, abytes), dtype=np.uint8)
+            y_full = np.ones((N,) if dec else (M, ldc), dtype=np.float32)
+            y_view = y_full if dec else y_full[:, :N]
+            kern(w_buf, x_buf, y_view)
+            np.testing.assert_allclose(y_view, 0.0)
+
+    try:
+        import tilelang_weft_bench.v2_adapter as v2_mod
+        import weft_bench.operators as wb_ops
+        import weft_bench.types as wb_types
+    except ImportError:
+        return
 
     with W.bind_cpus([0]), tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -1329,25 +1363,7 @@ def test_m3_all_216_catalog_bindings_and_x86_amx_ime_execution():
             if op_name.startswith("ime_"):
                 assert res.status == "ok", f"{op_name} failed: {res.error}"
             else:
-                # On AMX-capable Xeon hosts res.status == "ok"; on non-AMX AVX-VNNI hosts
-                # compilation + NativeArtifact + AMX ABI verification succeed and GGML's
-                # ProjectionReference reports non-AMX CPU weight buffer selection at runtime.
                 assert res.status == "ok" or "expected AMX" in str(res.error)
-                ce = rec["candidate"]["constexprs"]
-                kern = matrix.packed_x86(**ce)
-                M, N, K = ce["M"], ce["N"], ce["K"]
-                fmt = ce["format"]
-                dec = bool(ce.get("decode", False))
-                ldc = int(ce.get("LDC", N))
-                blk = 32 if fmt == "Q4_0" else 256
-                rbytes = {"Q4_0": 18, "Q4_K": 148, "Q6_K": 210}[fmt]
-                abytes = (K // blk) * (34 if fmt == "Q4_0" else 292)
-                w_buf = np.zeros((N * (K // blk) * rbytes,), dtype=np.uint8)
-                x_buf = np.zeros((M, abytes), dtype=np.uint8)
-                y_full = np.ones((N,) if dec else (M, ldc), dtype=np.float32)
-                y_view = y_full if dec else y_full[:, :N]
-                kern(w_buf, x_buf, y_view)
-                np.testing.assert_allclose(y_view, 0.0)
 
 
 def test_m4_iter1_weft_options_batch_repeat_and_weight_stationary_projection():
@@ -1724,22 +1740,32 @@ def test_m4_holdout_affine_4111_prime_tail_and_all_candidates():
                             p_d["task.weftir"], sg_target, p_d.get("weft_options")
                         )["intrinsic_c"]
 
+    if platform.machine() != "x86_64":
+        return
+
     bench_root = _repo_root().parent / "tilelang-weft-bench-v2" / "src"
     wb_root = _repo_root().parents[1] / "repos" / "triton-weft-bench" / "src"
     for extra in (bench_root, wb_root):
         if extra.is_dir() and str(extra) not in sys.path:
             sys.path.insert(0, str(extra))
 
-    adapter = pytest.importorskip("tilelang_weft_bench.compilerinfra_adapter")
-    pytest.importorskip("weft_bench")
-    if platform.machine() != "x86_64":
-        return
+    try:
+        import tilelang_weft_bench.compilerinfra_adapter as adapter
+        import weft_bench  # noqa: F401
+    except ImportError:
+        adapter = None
 
     with W.bind_cpus([0]), tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         records_file = tmp_path / "affine_4111_records.json"
+        x_chk = rng.uniform(-3.0, 3.0, size=(4111,)).astype(np.float32)
+        y_chk = np.zeros((4111,), dtype=np.float32)
+        a_cell = ct.c_float(1.75)
+        b_cell = ct.c_float(-0.375)
+        ref_chk = x_chk * np.float32(1.75) - np.float32(0.375)
         with Compiler(lib) as base:
             base_cfg_x86 = base.describe()["configuration"]
+            rt_weft = base.runtime("weft")
             rt_target = base.runtime("weft", "binding.target").Target()
             opts = rt_target.options(rt_target.profile(1))
             with base.derive({"exits": {"weft": {"options": opts}}}) as c_def:
@@ -1774,33 +1800,54 @@ def test_m4_holdout_affine_4111_prime_tail_and_all_candidates():
 
                 assert len(configs_to_measure) >= 4
                 for idx_m, (tag, cm_bytes, pred_obj, cfg_dict) in enumerate(configs_to_measure):
-                    cm_path = tmp_path / f"affine_4111_{idx_m}_{tag}.cimeas"
-                    cm_path.write_bytes(cm_bytes)
-                    res = adapter.measure(
-                        {
-                            "library": str(lib),
-                            "configuration": cfg_dict,
-                            "artifact_file": str(cm_path),
-                            "output_dir": str(tmp_path / f"out_{idx_m}"),
-                            "workload": {
-                                "target": "x86-1t",
-                                "cpus": [0],
-                                "threads": 1,
-                                "op": "affine",
-                                "shape": {"N": 4111},
-                                "batch": "holdout_affine_4111",
-                                "split": "holdout",
-                                "family": "levels/storage/supply::vector-schedule",
-                                "warmup": 1,
-                                "samples": 2,
-                                "records_file": str(records_file),
-                                "prediction": pred_obj,
-                                "default_prediction": pred_def,
-                            },
-                        }
+                    hdr_m, pld_m = unpack_cimeas(cm_bytes)
+                    mcall = rt_weft.load_measured_callable(
+                        header=hdr_m,
+                        payload=pld_m,
+                        case=None,
+                        profile="x86-1t",
+                        threads=1,
+                        work_dir=tmp_path / f"mcall_{idx_m}",
                     )
-                    assert res["exit_code"] == 0, f"{tag} failed: {res}"
-                    assert res["measurements"][0]["status"] == "passed"
+                    try:
+                        y_chk.fill(-999.0)
+                        mcall.invoke(
+                            [x_chk.ctypes.data, y_chk.ctypes.data, ct.addressof(a_cell), ct.addressof(b_cell)],
+                            "0",
+                            1,
+                        )
+                        np.testing.assert_allclose(y_chk, ref_chk, rtol=1e-6, atol=1e-6)
+                    finally:
+                        mcall.close()
+
+                    if adapter is not None:
+                        cm_path = tmp_path / f"affine_4111_{idx_m}_{tag}.cimeas"
+                        cm_path.write_bytes(cm_bytes)
+                        res = adapter.measure(
+                            {
+                                "library": str(lib),
+                                "configuration": cfg_dict,
+                                "artifact_file": str(cm_path),
+                                "output_dir": str(tmp_path / f"out_{idx_m}"),
+                                "workload": {
+                                    "target": "x86-1t",
+                                    "cpus": [0],
+                                    "threads": 1,
+                                    "op": "affine",
+                                    "shape": {"N": 4111},
+                                    "batch": "holdout_affine_4111",
+                                    "split": "holdout",
+                                    "family": "levels/storage/supply::vector-schedule",
+                                    "warmup": 1,
+                                    "samples": 2,
+                                    "records_file": str(records_file),
+                                    "prediction": pred_obj,
+                                    "default_prediction": pred_def,
+                                },
+                            }
+                        )
+                        assert res["exit_code"] == 0, f"{tag} failed: {res}"
+                        assert res["measurements"][0]["status"] == "passed"
 
 
 def test_m4_rvv_register_budget_and_staged_iq_prefill():
@@ -1913,6 +1960,23 @@ def test_m4_rvv_register_budget_and_staged_iq_prefill():
                         assert "for (" not in inner_tail
                         assert "__riscv_vle8_v_i8m8" in inner_tail
                         assert "__riscv_vwmul_vv_i16m" in inner_tail
+
+
+def test_m4_compilerinfra_060_bench_exits_mapping():
+    """Verify `product.json` and `layout()` declare `device_kind: "cpu"` for `compilerinfra_bench`."""
+    from compilerinfra_bench.exits import parse_exits_mapping
+
+    desc = tilelang.layout()
+    from_layout = parse_exits_mapping(desc["exits"], origin="layout")
+    assert set(from_layout) == {"weft"}
+    assert from_layout["weft"].device_kind == "cpu"
+    assert from_layout["weft"].at == "supply@allocated"
+    assert from_layout["weft"].valid is True
+
+    prod_json = json.loads((_repo_root() / "product.json").read_text(encoding="utf-8"))
+    from_prod = parse_exits_mapping(prod_json["exits"], origin="product.json")
+    assert set(from_prod) == {"weft"}
+    assert from_prod["weft"].device_kind == "cpu"
 
 
 

@@ -54,6 +54,7 @@
     {
       "name": "weft",
       "at": "supply@allocated",
+      "device_kind": "cpu",
       "description": "Native RISC-V (RVV/IME/BF16) and x86 (AVX-512/AMX) CPU program via Weft Core 0.2",
       "boundaries": [
         "bound",
